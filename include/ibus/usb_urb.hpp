@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ibus/cpo.hpp>
+#include <nagisa/txrx/port.h>
 #include <ibus/sender.hpp>
 
 #include <exec/create.hpp>
@@ -51,7 +51,7 @@ struct reaper {
 	}
 };
 
-// concept：send_pack / receive_pack(data, URB flags)，communicate 是一个 URB，完成值是 actual_length。
+// concept：outgoing_pack / incoming_pack(data, URB flags)，communicate 是一个 URB，完成值是 actual_length。
 // transfer 的参考 receiver：正好接得住 transfer 里各组合发出的完成；用户的 receiver 照这个写，作为 transfer 的第二个参数检查。
 struct transfer_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -60,8 +60,8 @@ struct transfer_receiver {
 };
 template <class P, class R = transfer_receiver>
 concept transfer = requires(P& p, std::span<std::byte const> out, std::span<std::byte> in, unsigned flags) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, out, flags))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, receive_pack(p, in, flags))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, out, flags))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::incoming_pack(p, in, flags))), R>;
 };
 
 // port：一个端点。type：USBDEVFS_URB_TYPE_BULK / USBDEVFS_URB_TYPE_INTERRUPT；endpoint：端点地址（IN 端点带 0x80）。
@@ -80,8 +80,8 @@ struct port {
 	};
 
 	// flags：USBDEVFS_URB_SHORT_NOT_OK（短包算错）、USBDEVFS_URB_ZERO_PACKET（整包长度时补一个零长包）等。
-	send_packet send_pack(std::span<std::byte const> d, unsigned flags = 0) const noexcept { return {d, flags}; }
-	receive_packet receive_pack(std::span<std::byte> d, unsigned flags = 0) const noexcept { return {d, flags}; }
+	send_packet outgoing_pack(std::span<std::byte const> d, unsigned flags = 0) const noexcept { return {d, flags}; }
+	receive_packet incoming_pack(std::span<std::byte> d, unsigned flags = 0) const noexcept { return {d, flags}; }
 
 private:
 	// exec::create 的 fn：它存在 op state 里，start 之后地址固定直到完成，所以在途状态（URB 等）直接放在它自己身上，

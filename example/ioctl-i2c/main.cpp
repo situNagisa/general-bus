@@ -21,6 +21,7 @@ static auto value(auto&& s) { return std::get<0>(stdexec::sync_wait(std::forward
 
 int main(int argc, char** argv) {
 	using namespace ibus;
+using namespace ::nagisa::txrx;
 	try {
 		// port 不持有 fd：打开设备、绑定从机地址都由这里做。
 		char const* dev = argc > 1 ? argv[1] : "/dev/i2c-1";
@@ -30,8 +31,8 @@ int main(int argc, char** argv) {
 		ioctl_i2c::port l{fd};
 		std::byte reg[1]{std::byte{0x10}}, data[16]{};
 
-		auto w = value(communicate(l, send_pack(l, std::span<std::byte const>(reg))));
-		auto n = value(communicate(l, receive_pack(l, std::span(data))));
+		auto w = value(communicate(l, outgoing_pack(l, std::span<std::byte const>(reg))));
+		auto n = value(communicate(l, incoming_pack(l, std::span(data))));
 		std::printf("wrote %zu, read %zu bytes\n", w, n);
 		::close(fd);
 	} catch (int e) {  // sync_wait 抛出的 errno

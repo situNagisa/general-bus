@@ -1,7 +1,8 @@
 CXX      ?= g++
 STDEXEC  ?= $(HOME)/stdexec/include
 CXXFLAGS ?= -std=c++26 -O3 -march=native -Wall -Wextra
-CPPFLAGS += -I../../include -I$(STDEXEC)
+NAGISA_ROOT ?= $(HOME)/nagisa
+CPPFLAGS += -I../../include -I$(STDEXEC) -I$(NAGISA_ROOT)/include
 LDLIBS   += 
 
 smbus: main.cpp $(wildcard ../../include/ibus/*.hpp)

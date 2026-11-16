@@ -1,6 +1,7 @@
 #pragma once
 
-#include <ibus/cpo.hpp>
+#include <nagisa/txrx/port.h>
+#include <ibus/range.hpp>
 #include <ibus/sender.hpp>
 
 #include <cstddef>
@@ -15,7 +16,7 @@
 
 namespace ibus::i2c_rdwr {
 
-// concept：send_pack / receive_pack(从机地址, 数据, flags) 返回 i2c_msg；communicate_range(i2c_msg 的连续区间) 一次 I2C_RDWR，
+// concept：outgoing_pack / incoming_pack(从机地址, 数据, flags) 返回 i2c_msg；communicate_range(i2c_msg 的连续区间) 一次 I2C_RDWR，
 // 完成值是完成的消息条数。
 // transaction 的参考 receiver：正好接得住 transaction 里各组合发出的完成；用户的 receiver 照这个写，作为 transaction 的第二个参数检查。
 struct transaction_receiver {
@@ -26,13 +27,13 @@ struct transaction_receiver {
 template <class P, class R = transaction_receiver>
 concept transaction = requires(P& p, std::uint16_t addr, std::span<std::byte const> out, std::span<std::byte> in, std::uint16_t flags,
 	std::span<::i2c_msg> msgs) {
-	{ send_pack(p, addr, out, flags) } -> std::same_as<::i2c_msg>;
-	{ receive_pack(p, addr, in, flags) } -> std::same_as<::i2c_msg>;
-	requires stdexec::sender_to<decltype(communicate_range(p, msgs)), R>;
+	{ ::nagisa::txrx::outgoing_pack(p, addr, out, flags) } -> std::same_as<::i2c_msg>;
+	{ ::nagisa::txrx::incoming_pack(p, addr, in, flags) } -> std::same_as<::i2c_msg>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate_range(p, msgs)), R>;
 };
 
 // port：已打开的 /dev/i2c-N（由用户打开、关闭），走 ioctl(I2C_RDWR)。返回 sender：start 时一次 ioctl，失败 set_error(errno)。
-// send_pack / receive_pack 直接返回 i2c_msg；从机地址和每条消息的 flags 是它们的参数，同一个事务里可以访问多个从机。
+// outgoing_pack / incoming_pack 直接返回 i2c_msg；从机地址和每条消息的 flags 是它们的参数，同一个事务里可以访问多个从机。
 // 用户把任意多个放进一段连续内存，communicate_range 一次交给 I2C_RDWR：相邻消息之间 repeated START，最后 STOP。
 // flags：I2C_M_TEN 10 位地址；I2C_M_NOSTART 不发 START 和地址，接在上一条后面（需 I2C_FUNC_NOSTART）；
 //        I2C_M_IGNORE_NAK 忽略从机 NACK；I2C_M_REV_DIR_ADDR 地址的读写位取反；I2C_M_NO_RD_ACK 读时不发 ACK；
@@ -40,8 +41,8 @@ concept transaction = requires(P& p, std::uint16_t addr, std::span<std::byte con
 struct port {
 	int fd;
 
-	::i2c_msg send_pack(std::uint16_t addr, std::span<std::byte const> d, std::uint16_t flags = 0) const noexcept { return msg(addr, d, flags); }
-	::i2c_msg receive_pack(std::uint16_t addr, std::span<std::byte> d, std::uint16_t flags = 0) const noexcept {
+	::i2c_msg outgoing_pack(std::uint16_t addr, std::span<std::byte const> d, std::uint16_t flags = 0) const noexcept { return msg(addr, d, flags); }
+	::i2c_msg incoming_pack(std::uint16_t addr, std::span<std::byte> d, std::uint16_t flags = 0) const noexcept {
 		return msg(addr, d, static_cast<std::uint16_t>(I2C_M_RD | flags));
 	}
 

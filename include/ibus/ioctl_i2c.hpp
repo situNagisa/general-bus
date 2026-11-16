@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ibus/cpo.hpp>
+#include <nagisa/txrx/port.h>
 #include <ibus/sender.hpp>
 
 #include <cerrno>
@@ -11,7 +11,7 @@
 
 namespace ibus::ioctl_i2c {
 
-// concept：send_pack(data) 一次 write、receive_pack(data) 一次 read（各是一次完整的 START…STOP），完成值是字节数。
+// concept：outgoing_pack(data) 一次 write、incoming_pack(data) 一次 read（各是一次完整的 START…STOP），完成值是字节数。
 // read_write 的参考 receiver：正好接得住 read_write 里各组合发出的完成；用户的 receiver 照这个写，作为 read_write 的第二个参数检查。
 struct read_write_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -20,8 +20,8 @@ struct read_write_receiver {
 };
 template <class P, class R = read_write_receiver>
 concept read_write = requires(P& p, std::span<std::byte const> out, std::span<std::byte> in) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, out))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, receive_pack(p, in))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, out))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::incoming_pack(p, in))), R>;
 };
 
 // port：已打开的 /dev/i2c-N，且已 ioctl(I2C_SLAVE) 绑定从机地址（都由用户做）。
@@ -36,8 +36,8 @@ struct port {
 		std::span<std::byte> data;
 	};
 
-	send_packet send_pack(std::span<std::byte const> d) const noexcept { return {d}; }
-	receive_packet receive_pack(std::span<std::byte> d) const noexcept { return {d}; }
+	send_packet outgoing_pack(std::span<std::byte const> d) const noexcept { return {d}; }
+	receive_packet incoming_pack(std::span<std::byte> d) const noexcept { return {d}; }
 
 	// 1 段 send：write。返回写出的字节数。
 	auto communicate(send_packet p) const noexcept {

@@ -1,6 +1,7 @@
 #pragma once
 
-#include <ibus/cpo.hpp>
+#include <nagisa/txrx/port.h>
+#include <ibus/range.hpp>
 #include <ibus/sender.hpp>
 
 #include <cerrno>
@@ -22,7 +23,7 @@
 // 所有 port 都不持有 fd：socket 由用户创建、连接、配置、关闭，port 只记下 fd。
 // 都是同步系统调用（阻不阻塞看 fd 自己）：communicate / communicate_range 返回 sender，start 时做一次系统调用，
 // 完成值走 set_value，失败走 set_error(errno)（errno）。
-// 每次调用的 flags 等是 send_pack / receive_pack 的参数；communicate / communicate_range 不接受额外参数，
+// 每次调用的 flags 等是 outgoing_pack / incoming_pack 的参数；communicate / communicate_range 不接受额外参数，
 // 动态 n 段要用的 flags 等是 port 的成员，由用户设置。
 // 下面先是 concept（各种 port 的结构），再是满足它们的便利 port。
 namespace ibus::sock {
@@ -47,11 +48,11 @@ struct recvmsg_result {
 	std::size_t control_size;  // 控制缓冲里实际写了多少
 };
 
-// ---- concept：只规定 send_pack / receive_pack 要接受的参数，以及 communicate / communicate_range 支持的组合；
+// ---- concept：只规定 outgoing_pack / incoming_pack 要接受的参数，以及 communicate / communicate_range 支持的组合；
 // 返回的 sender 要能和 R（默认是上面的 receiver）连接，完成值的具体类型不做规定。
 // pack 的类型由 port 自己定。下面的便利 port 各满足其中一个或几个；用户可以按同样的结构写自己的 port（比如把 flags 写死）。
 
-// send / recv：send_pack(data, flags)、receive_pack(data, flags)，完成值是字节数。
+// send / recv：outgoing_pack(data, flags)、incoming_pack(data, flags)，完成值是字节数。
 // stream 的参考 receiver：正好接得住 stream 里各组合发出的完成；用户的 receiver 照这个写，作为 stream 的第二个参数检查。
 struct stream_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -60,11 +61,11 @@ struct stream_receiver {
 };
 template <class P, class R = stream_receiver>
 concept stream = requires(P& p, std::span<std::byte const> out, std::span<std::byte> in, int flags) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, out, flags))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, receive_pack(p, in, flags))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, out, flags))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::incoming_pack(p, in, flags))), R>;
 };
 
-// sendfile：send_pack(file_region)，完成值是字节数。
+// sendfile：outgoing_pack(file_region)，完成值是字节数。
 // file_send 的参考 receiver：正好接得住 file_send 里各组合发出的完成；用户的 receiver 照这个写，作为 file_send 的第二个参数检查。
 struct file_send_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -73,10 +74,10 @@ struct file_send_receiver {
 };
 template <class P, class R = file_send_receiver>
 concept file_send = requires(P& p, file_region r) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, r))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, r))), R>;
 };
 
-// splice：send_pack(pipe_region, flags) 是 pipe → socket，receive_pack(pipe_region, flags) 是 socket → pipe，完成值是字节数。
+// splice：outgoing_pack(pipe_region, flags) 是 pipe → socket，incoming_pack(pipe_region, flags) 是 socket → pipe，完成值是字节数。
 // splicing 的参考 receiver：正好接得住 splicing 里各组合发出的完成；用户的 receiver 照这个写，作为 splicing 的第二个参数检查。
 struct splicing_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -85,11 +86,11 @@ struct splicing_receiver {
 };
 template <class P, class R = splicing_receiver>
 concept splicing = requires(P& p, pipe_region r, unsigned flags) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, r, flags))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, receive_pack(p, r, flags))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, r, flags))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::incoming_pack(p, r, flags))), R>;
 };
 
-// 错误队列：receive_pack(控制缓冲)，完成值是指向控制缓冲里 sock_extended_err 的指针。
+// 错误队列：incoming_pack(控制缓冲)，完成值是指向控制缓冲里 sock_extended_err 的指针。
 // error_queue 的参考 receiver：正好接得住 error_queue 里各组合发出的完成；用户的 receiver 照这个写，作为 error_queue 的第二个参数检查。
 struct error_queue_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -98,10 +99,10 @@ struct error_queue_receiver {
 };
 template <class P, class R = error_queue_receiver>
 concept error_queue = requires(P& p, std::span<std::byte> control) {
-	requires stdexec::sender_to<decltype(communicate(p, receive_pack(p, control))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::incoming_pack(p, control))), R>;
 };
 
-// writev：send_pack(data) 返回 iovec，communicate_range(iovec 的连续区间)，完成值是总字节数。
+// writev：outgoing_pack(data) 返回 iovec，communicate_range(iovec 的连续区间)，完成值是总字节数。
 // gather_write 的参考 receiver：正好接得住 gather_write 里各组合发出的完成；用户的 receiver 照这个写，作为 gather_write 的第二个参数检查。
 struct gather_write_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -110,11 +111,11 @@ struct gather_write_receiver {
 };
 template <class P, class R = gather_write_receiver>
 concept gather_write = requires(P& p, std::span<std::byte const> out, std::span<::iovec> iovs) {
-	{ send_pack(p, out) } -> std::same_as<::iovec>;
-	requires stdexec::sender_to<decltype(communicate_range(p, iovs)), R>;
+	{ ::nagisa::txrx::outgoing_pack(p, out) } -> std::same_as<::iovec>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate_range(p, iovs)), R>;
 };
 
-// readv：receive_pack(data) 返回 iovec，communicate_range(iovec 的连续区间)，完成值是总字节数。
+// readv：incoming_pack(data) 返回 iovec，communicate_range(iovec 的连续区间)，完成值是总字节数。
 // scatter_read 的参考 receiver：正好接得住 scatter_read 里各组合发出的完成；用户的 receiver 照这个写，作为 scatter_read 的第二个参数检查。
 struct scatter_read_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -123,11 +124,11 @@ struct scatter_read_receiver {
 };
 template <class P, class R = scatter_read_receiver>
 concept scatter_read = requires(P& p, std::span<std::byte> in, std::span<::iovec> iovs) {
-	{ receive_pack(p, in) } -> std::same_as<::iovec>;
-	requires stdexec::sender_to<decltype(communicate_range(p, iovs)), R>;
+	{ ::nagisa::txrx::incoming_pack(p, in) } -> std::same_as<::iovec>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate_range(p, iovs)), R>;
 };
 
-// sendmsg：send_pack(data, flags, gso_size) 1 段；communicate_range(iovecs) 动态 n 段（flags、gso_size 由 port 自己定）。完成值是字节数。
+// sendmsg：outgoing_pack(data, flags, gso_size) 1 段；communicate_range(iovecs) 动态 n 段（flags、gso_size 由 port 自己定）。完成值是字节数。
 // message_send 的参考 receiver：正好接得住 message_send 里各组合发出的完成；用户的 receiver 照这个写，作为 message_send 的第二个参数检查。
 struct message_send_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -136,11 +137,11 @@ struct message_send_receiver {
 };
 template <class P, class R = message_send_receiver>
 concept message_send = requires(P& p, std::span<std::byte const> out, std::span<::iovec> iovs, int flags, std::uint16_t gso_size) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, out, flags, gso_size))), R>;
-	requires stdexec::sender_to<decltype(communicate_range(p, iovs)), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, out, flags, gso_size))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate_range(p, iovs)), R>;
 };
 
-// recvmsg：receive_pack(data, control, flags) 1 段；communicate_range(iovecs) 动态 n 段（控制缓冲、flags 由 port 自己定）。
+// recvmsg：incoming_pack(data, control, flags) 1 段；communicate_range(iovecs) 动态 n 段（控制缓冲、flags 由 port 自己定）。
 // 完成值是 recvmsg_result。
 // message_receive 的参考 receiver：正好接得住 message_receive 里各组合发出的完成；用户的 receiver 照这个写，作为 message_receive 的第二个参数检查。
 struct message_receive_receiver {
@@ -150,11 +151,11 @@ struct message_receive_receiver {
 };
 template <class P, class R = message_receive_receiver>
 concept message_receive = requires(P& p, std::span<std::byte> in, std::span<std::byte> control, std::span<::iovec> iovs, int flags) {
-	requires stdexec::sender_to<decltype(communicate(p, receive_pack(p, in, control, flags))), R>;
-	requires stdexec::sender_to<decltype(communicate_range(p, iovs)), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::incoming_pack(p, in, control, flags))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate_range(p, iovs)), R>;
 };
 
-// sendmmsg：send_pack(iovecs) 返回 mmsghdr，communicate_range(mmsghdrs)（flags 由 port 自己定），完成值是成功的数据报个数。
+// sendmmsg：outgoing_pack(iovecs) 返回 mmsghdr，communicate_range(mmsghdrs)（flags 由 port 自己定），完成值是成功的数据报个数。
 // multi_send 的参考 receiver：正好接得住 multi_send 里各组合发出的完成；用户的 receiver 照这个写，作为 multi_send 的第二个参数检查。
 struct multi_send_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -163,11 +164,11 @@ struct multi_send_receiver {
 };
 template <class P, class R = multi_send_receiver>
 concept multi_send = requires(P& p, std::span<::iovec> iov, std::span<::mmsghdr> msgs) {
-	{ send_pack(p, iov) } -> std::same_as<::mmsghdr>;
-	requires stdexec::sender_to<decltype(communicate_range(p, msgs)), R>;
+	{ ::nagisa::txrx::outgoing_pack(p, iov) } -> std::same_as<::mmsghdr>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate_range(p, msgs)), R>;
 };
 
-// recvmmsg：receive_pack(iovecs) 返回 mmsghdr，communicate_range(mmsghdrs)（flags、timeout 由 port 自己定），完成值是收到的数据报个数。
+// recvmmsg：incoming_pack(iovecs) 返回 mmsghdr，communicate_range(mmsghdrs)（flags、timeout 由 port 自己定），完成值是收到的数据报个数。
 // multi_receive 的参考 receiver：正好接得住 multi_receive 里各组合发出的完成；用户的 receiver 照这个写，作为 multi_receive 的第二个参数检查。
 struct multi_receive_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -176,8 +177,8 @@ struct multi_receive_receiver {
 };
 template <class P, class R = multi_receive_receiver>
 concept multi_receive = requires(P& p, std::span<::iovec> iov, std::span<::mmsghdr> msgs) {
-	{ receive_pack(p, iov) } -> std::same_as<::mmsghdr>;
-	requires stdexec::sender_to<decltype(communicate_range(p, msgs)), R>;
+	{ ::nagisa::txrx::incoming_pack(p, iov) } -> std::same_as<::mmsghdr>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate_range(p, msgs)), R>;
 };
 
 namespace detail {
@@ -212,13 +213,13 @@ struct port {
 
 	// flags：MSG_NOSIGNAL、MSG_DONTWAIT、MSG_ZEROCOPY（fd 先 setsockopt(SO_ZEROCOPY)）等。
 	// MSG_ZEROCOPY 时返回只表示已交给内核；buf 何时可复用看错误队列（errqueue_port），序号由用户自己数。
-	send_packet send_pack(std::span<std::byte const> d, int flags = 0) const noexcept { return {d, flags}; }
-	sendfile_packet send_pack(file_region r) const noexcept { return {r}; }
+	send_packet outgoing_pack(std::span<std::byte const> d, int flags = 0) const noexcept { return {d, flags}; }
+	sendfile_packet outgoing_pack(file_region r) const noexcept { return {r}; }
 	// flags：SPLICE_F_MOVE、SPLICE_F_NONBLOCK 等。
-	splice_out_packet send_pack(pipe_region p, unsigned flags = 0) const noexcept { return {p, flags}; }
+	splice_out_packet outgoing_pack(pipe_region p, unsigned flags = 0) const noexcept { return {p, flags}; }
 	// flags：MSG_PEEK（只看不取）、MSG_DONTWAIT、MSG_WAITALL、MSG_TRUNC 等。
-	receive_packet receive_pack(std::span<std::byte> d, int flags = 0) const noexcept { return {d, flags}; }
-	splice_in_packet receive_pack(pipe_region p, unsigned flags = 0) const noexcept { return {p, flags}; }
+	receive_packet incoming_pack(std::span<std::byte> d, int flags = 0) const noexcept { return {d, flags}; }
+	splice_in_packet incoming_pack(pipe_region p, unsigned flags = 0) const noexcept { return {p, flags}; }
 
 	// send。返回发出的字节数。
 	auto communicate(send_packet p) const noexcept {
@@ -259,7 +260,7 @@ struct errqueue_port {
 		std::span<std::byte> control;
 	};
 
-	receive_packet receive_pack(std::span<std::byte> control) const noexcept { return {control}; }
+	receive_packet incoming_pack(std::span<std::byte> control) const noexcept { return {control}; }
 
 	auto communicate(receive_packet p) const noexcept {
 		return ibus::detail::complete<stdexec::set_value_t(::sock_extended_err const*), stdexec::set_error_t(int)>(
@@ -274,12 +275,12 @@ struct errqueue_port {
 };
 
 // writev_port / readv_port：动态 n 段合成 1 个单元。
-// send_pack / receive_pack 直接返回 iovec；用户把任意多个放进一段连续内存（上限 IOV_MAX 由用户保证）。
+// outgoing_pack / incoming_pack 直接返回 iovec；用户把任意多个放进一段连续内存（上限 IOV_MAX 由用户保证）。
 // 返回总字节数（只有一个总数，每段填了多少由用户自己算）。iovec 不带方向，所以发、收是两个 port。
 struct writev_port {
 	int fd;
 
-	::iovec send_pack(std::span<std::byte const> d) const noexcept { return detail::iov(d); }
+	::iovec outgoing_pack(std::span<std::byte const> d) const noexcept { return detail::iov(d); }
 
 private:
 	auto _writev(auto v) const noexcept(std::is_nothrow_move_constructible_v<decltype(v)>) {
@@ -307,7 +308,7 @@ public:
 struct readv_port {
 	int fd;
 
-	::iovec receive_pack(std::span<std::byte> d) const noexcept { return detail::iov(d); }
+	::iovec incoming_pack(std::span<std::byte> d) const noexcept { return detail::iov(d); }
 
 private:
 	auto _readv(auto v) const noexcept(std::is_nothrow_move_constructible_v<decltype(v)>) {
@@ -355,7 +356,7 @@ inline ::ssize_t sendmsg(int fd, ::iovec* v, std::size_t n, int flags, std::uint
 }  // namespace detail
 
 // sendmsg_port：sendmsg，1 段或动态 n 段 iovec 合成 1 个单元，可带 UDP GSO。
-// 1 段的 flags、gso_size 是 send_pack 的参数；动态 n 段用 port 的成员 flags、gso_size（由用户设置）。
+// 1 段的 flags、gso_size 是 outgoing_pack 的参数；动态 n 段用 port 的成员 flags、gso_size（由用户设置）。
 struct sendmsg_port {
 	int fd;
 	int flags;               // 动态 n 段用：MSG_NOSIGNAL 等
@@ -367,7 +368,7 @@ struct sendmsg_port {
 		std::uint16_t gso_size;
 	};
 
-	send_packet send_pack(std::span<std::byte const> d, int flags = 0, std::uint16_t gso_size = 0) const noexcept { return {d, flags, gso_size}; }
+	send_packet outgoing_pack(std::span<std::byte const> d, int flags = 0, std::uint16_t gso_size = 0) const noexcept { return {d, flags, gso_size}; }
 
 	// 1 段。返回发出的字节数。
 	auto communicate(send_packet p) const noexcept {
@@ -403,7 +404,7 @@ public:
 
 // recvmsg_port：recvmsg，1 段或动态 n 段 iovec，可带控制缓冲（cmsg：时间戳、IP_PKTINFO、UDP_GRO 的 gso_size 等）。
 // cmsg 的解析由用户做（CMSG_FIRSTHDR / CMSG_NXTHDR 遍历用户给的控制缓冲）。
-// 1 段的控制缓冲、flags 是 receive_pack 的参数；动态 n 段用 port 的成员 control、flags（由用户设置）。
+// 1 段的控制缓冲、flags 是 incoming_pack 的参数；动态 n 段用 port 的成员 control、flags（由用户设置）。
 struct recvmsg_port {
 	int fd;
 	std::span<std::byte> control;  // 动态 n 段用：控制缓冲（可为空）
@@ -417,7 +418,7 @@ struct recvmsg_port {
 		int flags;
 	};
 
-	receive_packet receive_pack(std::span<std::byte> d, std::span<std::byte> control = {}, int flags = 0) const noexcept { return {d, control, flags}; }
+	receive_packet incoming_pack(std::span<std::byte> d, std::span<std::byte> control = {}, int flags = 0) const noexcept { return {d, control, flags}; }
 
 private:
 	static auto _make(auto f) noexcept { return ibus::detail::complete<stdexec::set_value_t(result), stdexec::set_error_t(int)>(std::move(f)); }
@@ -466,14 +467,14 @@ public:
 };
 
 // sendmmsg_port / recvmmsg_port：动态 n 个数据报一次系统调用。
-// send_pack / receive_pack 直接返回 mmsghdr；每个数据报的内存用一段 iovec 描述（iovec 数组由用户持有）。
+// outgoing_pack / incoming_pack 直接返回 mmsghdr；每个数据报的内存用一段 iovec 描述（iovec 数组由用户持有）。
 // communicate_range 返回成功的数据报个数 k（前 k 个有效）；msg_len 是输出：内核写回每个数据报实际的字节数，
 // 接收时 msg_hdr.msg_flags 也由内核写回（MSG_TRUNC 等）。
 struct sendmmsg_port {
 	int fd;
 	int flags;  // sendmmsg 的 flags（由用户设置）
 
-	::mmsghdr send_pack(std::span<::iovec> iov) const noexcept {
+	::mmsghdr outgoing_pack(std::span<::iovec> iov) const noexcept {
 		::mmsghdr h{};
 		h.msg_hdr.msg_iov = iov.data();
 		h.msg_hdr.msg_iovlen = iov.size();
@@ -508,7 +509,7 @@ struct recvmmsg_port {
 	int flags;           // 例如 MSG_WAITFORONE（收到第一个后不再阻塞）（由用户设置）
 	::timespec* timeout;  // recvmmsg 的超时参数，nullptr 表示不限（由用户设置）
 
-	::mmsghdr receive_pack(std::span<::iovec> iov) const noexcept {
+	::mmsghdr incoming_pack(std::span<::iovec> iov) const noexcept {
 		::mmsghdr h{};
 		h.msg_hdr.msg_iov = iov.data();
 		h.msg_hdr.msg_iovlen = iov.size();

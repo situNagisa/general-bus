@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ibus/cpo.hpp>
+#include <nagisa/txrx/port.h>
 
 #include <exec/create.hpp>
 #include <stdexec/execution.hpp>
@@ -15,7 +15,7 @@
 // STM32F4 的 SPI 主机（寄存器级，CMSIS 设备头）。时钟、引脚、CR1（模式、分频、8 位帧）、片选都由用户配置，port 只记下寄存器地址。
 //   port：轮询。start 时就地收发完，set_value()。不会失败（没有错误通道）。
 //   dma_port：DMA。start 时启动两个 DMA 流，RX 流的传输完成中断里完成 sender；DMA 出错时 set_error(流的中断标志)。
-// send_pack(tx) / receive_pack(rx) / transceive_pack(tx, rx)：只发（收回来的丢掉）/ 只收（发 0）/ 全双工等长。
+// outgoing_pack(tx) / incoming_pack(rx) / transceive_pack(tx, rx)：只发（收回来的丢掉）/ 只收（发 0）/ 全双工等长。
 namespace ibus::stm32f4::spi {
 
 // DMA 中断标志，统一成流 0 的位置（LISR / HISR 里每个流的那几位右移到最低位后）。
@@ -32,12 +32,12 @@ struct transfer_receiver {
 	void set_error(std::uint32_t) && noexcept {}
 };
 
-// concept：send_pack(tx) / receive_pack(rx) / transceive_pack(tx, rx)，communicate 各一次传输。
+// concept：outgoing_pack(tx) / incoming_pack(rx) / transceive_pack(tx, rx)，communicate 各一次传输。
 template <class P, class R = transfer_receiver>
 concept transfer = requires(P& p, std::span<std::byte const> tx, std::span<std::byte> rx) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, tx))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, receive_pack(p, rx))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, transceive_pack(p, tx, rx))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, tx))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::incoming_pack(p, rx))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::details::transceive_pack(p, tx, rx))), R>;
 };
 
 // 一次传输：tx 为空时发 0，rx 为空时丢掉收到的。
@@ -51,8 +51,8 @@ struct packet {
 struct port {
 	SPI_TypeDef* spi;
 
-	packet send_pack(std::span<std::byte const> tx) const noexcept { return {tx.data(), nullptr, tx.size()}; }
-	packet receive_pack(std::span<std::byte> rx) const noexcept { return {nullptr, rx.data(), rx.size()}; }
+	packet outgoing_pack(std::span<std::byte const> tx) const noexcept { return {tx.data(), nullptr, tx.size()}; }
+	packet incoming_pack(std::span<std::byte> rx) const noexcept { return {nullptr, rx.data(), rx.size()}; }
 	packet transceive_pack(std::span<std::byte const> tx, std::span<std::byte> rx) const noexcept {
 		assert(tx.size() == rx.size() && "spi: transceive tx/rx length mismatch");
 		return {tx.data(), rx.data(), rx.size()};
@@ -93,8 +93,8 @@ struct dma_port {
 	std::uint32_t tx_cr;
 	completion* done;
 
-	packet send_pack(std::span<std::byte const> tx) const noexcept { return {tx.data(), nullptr, tx.size()}; }
-	packet receive_pack(std::span<std::byte> rx) const noexcept { return {nullptr, rx.data(), rx.size()}; }
+	packet outgoing_pack(std::span<std::byte const> tx) const noexcept { return {tx.data(), nullptr, tx.size()}; }
+	packet incoming_pack(std::span<std::byte> rx) const noexcept { return {nullptr, rx.data(), rx.size()}; }
 	packet transceive_pack(std::span<std::byte const> tx, std::span<std::byte> rx) const noexcept {
 		assert(tx.size() == rx.size() && "spi: transceive tx/rx length mismatch");
 		return {tx.data(), rx.data(), rx.size()};

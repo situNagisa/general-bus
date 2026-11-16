@@ -1,8 +1,8 @@
 #include <ibus/af_xdp.hpp>
 
 // 先编排、再一次提交：AF_XDP 的四个共享环。
-// 当作协议直接读写环：communicate(send_pack(desc)) 写进下一个槽位，communicate(send_pack(af_xdp::publish)) 发布；
-// communicate(receive_pack()) 取下一个描述（指向环里，没有是 nullptr），communicate(send_pack(af_xdp::publish)) 归还。
+// 当作协议直接读写环：communicate(outgoing_pack(desc)) 写进下一个槽位，communicate(outgoing_pack(af_xdp::publish)) 发布；
+// communicate(incoming_pack()) 取下一个描述（指向环里，没有是 nullptr），communicate(outgoing_pack(af_xdp::publish)) 归还。
 //   fill_port：把空闲 UMEM 块借给内核（接收用）；rx_port：取收到的包（UMEM 偏移 + 长度）
 //   tx_port：写 TX 环，发布时 sendto 唤醒内核；completion_port：取发完可复用的块
 // port 不持有资源：socket、UMEM 注册、环的 setsockopt / mmap、bind 都由这里做。需要 root。
@@ -25,6 +25,7 @@ static auto value(auto&& s) { return std::get<0>(stdexec::sync_wait(std::forward
 
 int main(int argc, char** argv) {
 	using namespace ibus;
+using namespace ::nagisa::txrx;
 	char const* ifname = argc > 1 ? argv[1] : "lo";
 	constexpr std::uint32_t frames = 64, frame_size = 2048, ring_size = 64;
 	try {
@@ -67,23 +68,23 @@ int main(int argc, char** argv) {
 		auto rx = af_xdp::rx_port::at(rx_m, off.rx, ring_size);
 
 		// 前一半块借给内核接收
-		for (std::uint32_t i = 0; i < frames / 2; ++i) stdexec::sync_wait(communicate(fill, send_pack(fill, std::uint64_t{i * frame_size})));
-		stdexec::sync_wait(communicate(fill, send_pack(fill, af_xdp::publish)));
+		for (std::uint32_t i = 0; i < frames / 2; ++i) stdexec::sync_wait(communicate(fill, outgoing_pack(fill, std::uint64_t{i * frame_size})));
+		stdexec::sync_wait(communicate(fill, outgoing_pack(fill, af_xdp::publish)));
 
 		// 后一半块用来发：写一个 64 字节的帧（内容不重要，lo 上 XDP_COPY 模式能发出）
 		std::uint64_t at = (frames / 2) * frame_size;
 		std::memset(static_cast<std::byte*>(umem) + at, 0xff, 64);
-		stdexec::sync_wait(communicate(tx, send_pack(tx, ::xdp_desc{at, 64, 0})));
-		stdexec::sync_wait(communicate(tx, send_pack(tx, af_xdp::publish)));
+		stdexec::sync_wait(communicate(tx, outgoing_pack(tx, ::xdp_desc{at, 64, 0})));
+		stdexec::sync_wait(communicate(tx, outgoing_pack(tx, af_xdp::publish)));
 
 		// completion 环：内核发完会把块的偏移放回来（XDP_COPY 下 sendto 返回时通常已经完成）
-		if (auto* done = value(communicate(comp, receive_pack(comp)))) {
+		if (auto* done = value(communicate(comp, incoming_pack(comp)))) {
 			std::printf("tx completed: umem offset %llu\n", static_cast<unsigned long long>(*done));
-			stdexec::sync_wait(communicate(comp, send_pack(comp, af_xdp::publish)));
+			stdexec::sync_wait(communicate(comp, outgoing_pack(comp, af_xdp::publish)));
 		} else {
 			std::printf("tx not completed yet\n");
 		}
-		std::printf("rx got a frame: %s（需要 XDP 程序把包重定向到这个 socket，这里没有加载）\n", value(communicate(rx, receive_pack(rx))) ? "yes" : "no");
+		std::printf("rx got a frame: %s（需要 XDP 程序把包重定向到这个 socket，这里没有加载）\n", value(communicate(rx, incoming_pack(rx))) ? "yes" : "no");
 		::close(xsk);
 	} catch (int e) {  // sync_wait 抛出的 errno
 		std::printf("error: %s\n", std::strerror(e));

@@ -12,6 +12,7 @@
 #include <optional>
 
 using namespace ibus;
+using namespace ::nagisa::txrx;
 namespace spi = ibus::stm32f4::spi;
 
 static spi::completion spi2_done;
@@ -58,7 +59,7 @@ static void sensor_task(void*) {
 	spi::dma_port imu{SPI2, DMA1_Stream3, DMA1_Stream4, 0, 0, &spi2_done};
 	for (;;) {
 		std::optional<std::uint32_t> error;
-		wait(communicate(imu, transceive_pack(imu, std::span<std::byte const>(cmd), std::span(rx))), error, pdMS_TO_TICKS(10));
+		wait(communicate(imu, ::nagisa::txrx::details::transceive_pack(imu, std::span<std::byte const>(cmd), std::span(rx))), error, pdMS_TO_TICKS(10));
 		if (error) {
 			// DMA 出错：*error 是流的中断标志
 		}

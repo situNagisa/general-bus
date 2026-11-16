@@ -8,6 +8,7 @@
 #include <cstdint>
 
 using namespace ibus;
+using namespace ::nagisa::txrx;
 namespace spi = ibus::stm32f4::spi;
 
 // 每个外设一个登记处，中断里用它找到在途的传输。
@@ -52,8 +53,8 @@ int main() {
 
 	// op state 放在 main 的栈上：main 一直等到完成，所以活到中断触发之后。
 	auto op = stdexec::connect(
-		stdexec::when_all(communicate(lcd, send_pack(lcd, std::span<std::byte const>(frame))),
-			communicate(imu, transceive_pack(imu, std::span<std::byte const>(sensor_cmd), std::span(sensor)))),
+		stdexec::when_all(communicate(lcd, outgoing_pack(lcd, std::span<std::byte const>(frame))),
+			communicate(imu, ::nagisa::txrx::details::transceive_pack(imu, std::span<std::byte const>(sensor_cmd), std::span(sensor)))),
 		flag_receiver{});
 	stdexec::start(op);
 	while (!finished) __WFI();

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ibus/cpo.hpp>
+#include <nagisa/txrx/port.h>
 #include <ibus/sender.hpp>
 
 #include <array>
@@ -23,7 +23,7 @@ template <class S>
 concept static_transfers = requires { S::extent; } && (S::extent != std::dynamic_extent)
 	&& std::same_as<std::remove_const_t<typename S::element_type>, ::spi_ioc_transfer>;
 
-// concept：send_pack(data) 一次 write、receive_pack(data) 一次 read（各是一次独立片选），完成值是字节数。
+// concept：outgoing_pack(data) 一次 write、incoming_pack(data) 一次 read（各是一次独立片选），完成值是字节数。
 // read_write 的参考 receiver：正好接得住 read_write 里各组合发出的完成；用户的 receiver 照这个写，作为 read_write 的第二个参数检查。
 struct read_write_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -32,11 +32,11 @@ struct read_write_receiver {
 };
 template <class P, class R = read_write_receiver>
 concept read_write = requires(P& p, std::span<std::byte const> out, std::span<std::byte> in) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, out))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, receive_pack(p, in))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, out))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::incoming_pack(p, in))), R>;
 };
 
-// concept：SPI_IOC_MESSAGE。send_pack / receive_pack / transceive_pack(数据, speed_hz, cs_change, delay_usecs, bits_per_word, nbits, word_delay_usecs)
+// concept：SPI_IOC_MESSAGE。outgoing_pack / incoming_pack / transceive_pack(数据, speed_hz, cs_change, delay_usecs, bits_per_word, nbits, word_delay_usecs)
 // 返回 spi_ioc_transfer；communicate_range(span<spi_ioc_transfer, N>) 把 N 段放进同一次片选，完成值是总字节数。
 // message 的参考 receiver：正好接得住 message 里各组合发出的完成；用户的 receiver 照这个写，作为 message 的第二个参数检查。
 struct message_receiver {
@@ -48,11 +48,11 @@ template <class P, class R = message_receiver>
 concept message = requires(P& p, std::span<std::byte const> out, std::span<std::byte> in, std::uint32_t speed_hz, bool cs_change,
 	std::uint16_t delay_usecs, std::uint8_t bits_per_word, std::uint8_t nbits, std::uint8_t word_delay_usecs,
 	std::span<::spi_ioc_transfer, 1> one, std::span<::spi_ioc_transfer, 2> two) {
-	{ send_pack(p, out, speed_hz, cs_change, delay_usecs, bits_per_word, nbits, word_delay_usecs) } -> std::same_as<::spi_ioc_transfer>;
-	{ receive_pack(p, in, speed_hz, cs_change, delay_usecs, bits_per_word, nbits, word_delay_usecs) } -> std::same_as<::spi_ioc_transfer>;
-	{ transceive_pack(p, out, in, speed_hz, cs_change, delay_usecs, bits_per_word, nbits, word_delay_usecs) } -> std::same_as<::spi_ioc_transfer>;
-	requires stdexec::sender_to<decltype(communicate_range(p, one)), R>;
-	requires stdexec::sender_to<decltype(communicate_range(p, two)), R>;
+	{ ::nagisa::txrx::outgoing_pack(p, out, speed_hz, cs_change, delay_usecs, bits_per_word, nbits, word_delay_usecs) } -> std::same_as<::spi_ioc_transfer>;
+	{ ::nagisa::txrx::incoming_pack(p, in, speed_hz, cs_change, delay_usecs, bits_per_word, nbits, word_delay_usecs) } -> std::same_as<::spi_ioc_transfer>;
+	{ ::nagisa::txrx::details::transceive_pack(p, out, in, speed_hz, cs_change, delay_usecs, bits_per_word, nbits, word_delay_usecs) } -> std::same_as<::spi_ioc_transfer>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate_range(p, one)), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate_range(p, two)), R>;
 };
 
 // port：一个 SPI 从机（已打开的 /dev/spidevB.C，由用户打开、配置模式和默认速率、关闭）。
@@ -67,8 +67,8 @@ struct port {
 		std::span<std::byte> data;
 	};
 
-	send_packet send_pack(std::span<std::byte const> d) const noexcept { return {d}; }
-	receive_packet receive_pack(std::span<std::byte> d) const noexcept { return {d}; }
+	send_packet outgoing_pack(std::span<std::byte const> d) const noexcept { return {d}; }
+	receive_packet incoming_pack(std::span<std::byte> d) const noexcept { return {d}; }
 
 	// 1 段 send：write，MISO 上收回来的丢掉。返回发出的字节数。
 	auto communicate(send_packet p) const noexcept {
@@ -83,7 +83,7 @@ struct port {
 
 // message_port：同一个 SPI 从机，走 SPI_IOC_MESSAGE(n)。n 是请求号的一部分，必须是编译期常量，
 // 所以这是静态 n 段：communicate(pack...) 的每个参数是一段，全部放在同一次片选里，一次 ioctl。
-// send_pack / receive_pack / transceive_pack 返回 spi_ioc_transfer；每段的属性是它们的参数（0 表示用 fd 的默认值）：
+// outgoing_pack / incoming_pack / transceive_pack 返回 spi_ioc_transfer；每段的属性是它们的参数（0 表示用 fd 的默认值）：
 //   speed_hz          这一段的时钟
 //   cs_change         这一段结束后临时释放片选再开始下一段；放在最后一段时，表示 ioctl 返回后保持片选有效（取决于驱动）
 //   delay_usecs       这一段结束后等多久再开始下一段 / 改变片选
@@ -93,7 +93,7 @@ struct port {
 struct message_port {
 	int fd;
 
-	::spi_ioc_transfer send_pack(std::span<std::byte const> d, std::uint32_t speed_hz = 0, bool cs_change = false, std::uint16_t delay_usecs = 0,
+	::spi_ioc_transfer outgoing_pack(std::span<std::byte const> d, std::uint32_t speed_hz = 0, bool cs_change = false, std::uint16_t delay_usecs = 0,
 		std::uint8_t bits_per_word = 0, std::uint8_t nbits = 0, std::uint8_t word_delay_usecs = 0) const noexcept {
 		::spi_ioc_transfer x = segment(d.size(), speed_hz, cs_change, delay_usecs, bits_per_word, word_delay_usecs);
 		x.tx_buf = reinterpret_cast<std::uintptr_t>(d.data());
@@ -101,7 +101,7 @@ struct message_port {
 		return x;
 	}
 
-	::spi_ioc_transfer receive_pack(std::span<std::byte> d, std::uint32_t speed_hz = 0, bool cs_change = false, std::uint16_t delay_usecs = 0,
+	::spi_ioc_transfer incoming_pack(std::span<std::byte> d, std::uint32_t speed_hz = 0, bool cs_change = false, std::uint16_t delay_usecs = 0,
 		std::uint8_t bits_per_word = 0, std::uint8_t nbits = 0, std::uint8_t word_delay_usecs = 0) const noexcept {
 		::spi_ioc_transfer x = segment(d.size(), speed_hz, cs_change, delay_usecs, bits_per_word, word_delay_usecs);
 		x.rx_buf = reinterpret_cast<std::uintptr_t>(d.data());

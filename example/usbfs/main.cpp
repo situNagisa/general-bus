@@ -1,7 +1,7 @@
 #include <ibus/usbfs.hpp>
 
 // usbfs::port 的 communicate：控制传输（USBDEVFS_CONTROL）。
-//   (send_pack(setup), receive_pack(data))  GET_DESCRIPTOR(DEVICE)：setup 阶段发 8 字节，数据阶段收 18 字节
+//   (outgoing_pack(setup), incoming_pack(data))  GET_DESCRIPTOR(DEVICE)：setup 阶段发 8 字节，数据阶段收 18 字节
 // 用法：./usbfs /dev/bus/usb/BBB/DDD
 
 #include <array>
@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 using namespace ibus;
+using namespace ::nagisa::txrx;
 
 // sync_wait 取 sender 唯一的完成值（set_error(errno) 时 sync_wait 把 errno 的值作为 int 抛出）。
 static auto value(auto&& s) { return std::get<0>(stdexec::sync_wait(std::forward<decltype(s)>(s)).value()); }
@@ -39,7 +40,7 @@ int main(int argc, char** argv) {
 			.wIndex = 0,
 			.wLength = htole16(desc.size()),
 		};
-		auto n = value(communicate(l, send_pack(l, setup, 1000), receive_pack(l, std::span<std::byte>(desc))));
+		auto n = value(communicate(l, outgoing_pack(l, setup, 1000), incoming_pack(l, std::span<std::byte>(desc))));
 		auto const* d = reinterpret_cast<::usb_device_descriptor const*>(desc.data());
 		std::printf("%zu bytes: idVendor=%04x idProduct=%04x\n", n, le16toh(d->idVendor), le16toh(d->idProduct));
 		::close(fd);

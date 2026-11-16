@@ -1,5 +1,5 @@
 // 裸机，UART 接收用 DMA 循环模式：USART2 RX 走 DMA1 流 5（通道 4），DMA 在后台不停地写环。
-// 主循环（或 UART 空闲中断）里 communicate(receive_pack()) 取出新到的一段，直接在环里解析，不拷贝。
+// 主循环（或 UART 空闲中断）里 communicate(incoming_pack()) 取出新到的一段，直接在环里解析，不拷贝。
 #include <ibus/stm32f4/uart.hpp>
 
 #include <array>
@@ -8,6 +8,7 @@
 #include <span>
 
 using namespace ibus;
+using namespace ::nagisa::txrx;
 namespace uart = ibus::stm32f4::uart;
 
 alignas(4) static std::array<std::byte, 256> ring{};
@@ -30,7 +31,7 @@ int main() {
 	uart::dma_ring_port rx{DMA1_Stream5, ring.data(), ring.size(), 0};
 	std::size_t total = 0;
 	for (;;) {
-		auto op = stdexec::connect(communicate(rx, receive_pack(rx)), chunk_receiver{&total});
+		auto op = stdexec::connect(communicate(rx, incoming_pack(rx)), chunk_receiver{&total});
 		stdexec::start(op);
 		__WFI();  // 等下一个中断（例如 UART 空闲中断）再看
 	}

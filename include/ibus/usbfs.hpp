@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ibus/cpo.hpp>
+#include <nagisa/txrx/port.h>
 #include <ibus/sender.hpp>
 
 #include <cassert>
@@ -15,7 +15,7 @@
 
 namespace ibus::usbfs {
 
-// concept：控制传输。send_pack(setup, timeout_ms) 是 setup 阶段，send_pack(data) / receive_pack(data) 是数据阶段；
+// concept：控制传输。outgoing_pack(setup, timeout_ms) 是 setup 阶段，outgoing_pack(data) / incoming_pack(data) 是数据阶段；
 // communicate(setup) / (setup, OUT) / (setup, IN) 各一次控制传输，完成值是数据阶段的字节数。
 // control 的参考 receiver：正好接得住 control 里各组合发出的完成；用户的 receiver 照这个写，作为 control 的第二个参数检查。
 struct control_receiver {
@@ -25,9 +25,9 @@ struct control_receiver {
 };
 template <class P, class R = control_receiver>
 concept control = requires(P& p, ::usb_ctrlrequest const& setup, unsigned timeout_ms, std::span<std::byte const> out, std::span<std::byte> in) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, setup, timeout_ms))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, setup, timeout_ms), send_pack(p, out))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, setup, timeout_ms), receive_pack(p, in))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, setup, timeout_ms))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, setup, timeout_ms), ::nagisa::txrx::outgoing_pack(p, out))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, setup, timeout_ms), ::nagisa::txrx::incoming_pack(p, in))), R>;
 };
 
 // port：一个 USB 设备的默认控制端点（已打开的 /dev/bus/usb/BBB/DDD，由用户打开、关闭）。
@@ -46,9 +46,9 @@ struct port {
 		std::span<std::byte> data;
 	};
 
-	setup_packet send_pack(::usb_ctrlrequest const& s, unsigned timeout_ms = 1000) const noexcept { return {s, timeout_ms}; }
-	out_packet send_pack(std::span<std::byte const> d) const noexcept { return {d}; }
-	in_packet receive_pack(std::span<std::byte> d) const noexcept { return {d}; }
+	setup_packet outgoing_pack(::usb_ctrlrequest const& s, unsigned timeout_ms = 1000) const noexcept { return {s, timeout_ms}; }
+	out_packet outgoing_pack(std::span<std::byte const> d) const noexcept { return {d}; }
+	in_packet incoming_pack(std::span<std::byte> d) const noexcept { return {d}; }
 
 private:
 	auto _control(setup_packet const& s, void* data) const noexcept {

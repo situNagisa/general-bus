@@ -1,9 +1,9 @@
 #include <ibus/rdma.hpp>
 
 // 先编排、再一次提交：RDMA verbs。
-//   send_port：send_pack(wr, SEND / RDMA WRITE / RDMA READ) 在用户的 WR 上原地填写并接到链表，send_pack(submit) 一次 ibv_post_send
-//   recv_port：send_pack(wr, region) 同上，send_pack(submit) 一次 ibv_post_recv
-//   cq_port：communicate(receive_pack(wc 数组)) 取完成项，靠 wr_id 区分
+//   send_port：outgoing_pack(wr, SEND / RDMA WRITE / RDMA READ) 在用户的 WR 上原地填写并接到链表，outgoing_pack(submit) 一次 ibv_post_send
+//   recv_port：outgoing_pack(wr, region) 同上，outgoing_pack(submit) 一次 ibv_post_recv
+//   cq_port：communicate(incoming_pack(wc 数组)) 取完成项，靠 wr_id 区分
 // port 不持有资源：设备、PD、MR、CQ、QP（含 INIT→RTR→RTS 自连）都由这里建、销毁。
 // 本机没有 RDMA 设备时打印提示退出。完整建链流程见 example/native/rdma/post_send_recv.cpp。
 
@@ -19,6 +19,7 @@ static auto value(auto&& s) { return std::get<0>(stdexec::sync_wait(std::forward
 
 int main() {
 	using namespace ibus;
+using namespace ::nagisa::txrx;
 	int n = 0;
 	::ibv_device** devs = ::ibv_get_device_list(&n);
 	if (!devs || n == 0) {
@@ -46,15 +47,15 @@ int main() {
 
 		// WR 放在用户的内存里，原地填写、接成链表，submit 一次 post
 		rdma::recv_wr rw;
-		stdexec::sync_wait(communicate(rl, send_pack(rl, rw, rdma::region{std::span(buf).first(32), mr->lkey}, 1)));
-		stdexec::sync_wait(communicate(rl, send_pack(rl, rdma::submit)));
+		stdexec::sync_wait(communicate(rl, outgoing_pack(rl, rw, rdma::region{std::span(buf).first(32), mr->lkey}, 1)));
+		stdexec::sync_wait(communicate(rl, outgoing_pack(rl, rdma::submit)));
 		std::array<rdma::send_wr, 2> sw;
-		stdexec::sync_wait(communicate(sl, send_pack(sl, sw[0], rdma::const_region{std::span(buf).last(32), mr->lkey}, 2)));
-		stdexec::sync_wait(communicate(sl, send_pack(sl, sw[1], rdma::const_region{std::span(buf).last(32), mr->lkey}, 3)));
-		stdexec::sync_wait(communicate(sl, send_pack(sl, rdma::submit)));
+		stdexec::sync_wait(communicate(sl, outgoing_pack(sl, sw[0], rdma::const_region{std::span(buf).last(32), mr->lkey}, 2)));
+		stdexec::sync_wait(communicate(sl, outgoing_pack(sl, sw[1], rdma::const_region{std::span(buf).last(32), mr->lkey}, 3)));
+		stdexec::sync_wait(communicate(sl, outgoing_pack(sl, rdma::submit)));
 
 		std::array<::ibv_wc, 4> wc;
-		std::printf("polled %zu\n", value(communicate(cq, receive_pack(cq, std::span(wc)))));
+		std::printf("polled %zu\n", value(communicate(cq, incoming_pack(cq, std::span(wc)))));
 		::ibv_dereg_mr(mr);
 		::ibv_destroy_qp(qp);
 		::ibv_destroy_cq(cqh);

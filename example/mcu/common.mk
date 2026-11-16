@@ -5,7 +5,7 @@ CXX = arm-none-eabi-g++
 SIZE = arm-none-eabi-size
 CXXFLAGS = -std=c++26 -mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16 -Os -DNDEBUG -DSTM32F407xx \
 	-fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -Wall -Wextra \
-	-I../../../include -I$(HOME)/stdexec/include \
+	-I../../../include -I$(HOME)/stdexec/include -I$(HOME)/nagisa/include \
 	-I$(VENDOR)/CMSIS_5/CMSIS/Core/Include -I$(VENDOR)/cmsis-device-f4/Include $(EXTRA_INC)
 
 all: main.o

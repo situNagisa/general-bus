@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ibus/cpo.hpp>
+#include <nagisa/txrx/port.h>
 #include <ibus/sender.hpp>
 
 #include <cassert>
@@ -20,9 +20,9 @@ struct command {
 	std::uint8_t value;
 };
 
-// concept：SMBus 的固定格式事务，每种格式是 communicate 的一种组合，完成值为空（读到的写进 receive_pack 给的位置）。
-//   send_pack(command) / send_pack(uint8_t) / send_pack(uint16_t) / send_pack(i2c_smbus_data const&)
-//   receive_pack(uint8_t&) / receive_pack(uint16_t&) / receive_pack(i2c_smbus_data&)
+// concept：SMBus 的固定格式事务，每种格式是 communicate 的一种组合，完成值为空（读到的写进 incoming_pack 给的位置）。
+//   outgoing_pack(command) / outgoing_pack(uint8_t) / outgoing_pack(uint16_t) / outgoing_pack(i2c_smbus_data const&)
+//   incoming_pack(uint8_t&) / incoming_pack(uint16_t&) / incoming_pack(i2c_smbus_data&)
 // protocol 的参考 receiver：正好接得住 protocol 里各组合发出的完成；用户的 receiver 照这个写，作为 protocol 的第二个参数检查。
 struct protocol_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -32,14 +32,14 @@ struct protocol_receiver {
 template <class P, class R = protocol_receiver>
 concept protocol = requires(P& p, command c, std::uint8_t b, std::uint16_t w, ::i2c_smbus_data const& out, std::uint8_t& rb, std::uint16_t& rw,
 	::i2c_smbus_data& in) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, b))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, receive_pack(p, rb))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, c), send_pack(p, b))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, c), send_pack(p, w))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, c), receive_pack(p, rb))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, c), receive_pack(p, rw))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, c), send_pack(p, out))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, c), receive_pack(p, in))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, b))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::incoming_pack(p, rb))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, c), ::nagisa::txrx::outgoing_pack(p, b))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, c), ::nagisa::txrx::outgoing_pack(p, w))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, c), ::nagisa::txrx::incoming_pack(p, rb))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, c), ::nagisa::txrx::incoming_pack(p, rw))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, c), ::nagisa::txrx::outgoing_pack(p, out))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, c), ::nagisa::txrx::incoming_pack(p, in))), R>;
 };
 
 // port：已打开的 /dev/i2c-N，且已 ioctl(I2C_SLAVE) 绑定从机地址（都由用户做）。走 ioctl(I2C_SMBUS)。
@@ -50,7 +50,7 @@ concept protocol = requires(P& p, command c, std::uint8_t b, std::uint16_t w, ::
 //   (send command, receive uint8&/uint16&)  read byte/word data  ：发命令 + 收 1/2 字节
 //   (send command, send i2c_smbus_data)     block write          ：发命令 + 长度 + 最多 32 字节（block[0] 是长度）
 //   (send command, receive i2c_smbus_data&) block read           ：发命令 + 由从机给出长度 + 数据（内核直接写进去）
-// PEC 开关是 fd 上的 ioctl(I2C_PEC)，由用户做。communicate 返回 sender：start 时一次 ioctl，完成值为空（读到的写进 receive_pack 给的位置），失败 set_error(errno)。
+// PEC 开关是 fd 上的 ioctl(I2C_PEC)，由用户做。communicate 返回 sender：start 时一次 ioctl，完成值为空（读到的写进 incoming_pack 给的位置），失败 set_error(errno)。
 struct port {
 	int fd;
 
@@ -76,13 +76,13 @@ struct port {
 		::i2c_smbus_data* out;  // 内核写回：block[0] 是长度，block[1..] 是数据
 	};
 
-	command_packet send_pack(command c) const noexcept { return {c.value}; }
-	byte_out_packet send_pack(std::uint8_t value) const noexcept { return {value}; }
-	word_out_packet send_pack(std::uint16_t value) const noexcept { return {value}; }
-	block_out_packet send_pack(::i2c_smbus_data const& d) const noexcept { return {&d}; }
-	byte_in_packet receive_pack(std::uint8_t& out) const noexcept { return {&out}; }
-	word_in_packet receive_pack(std::uint16_t& out) const noexcept { return {&out}; }
-	block_in_packet receive_pack(::i2c_smbus_data& out) const noexcept { return {&out}; }
+	command_packet outgoing_pack(command c) const noexcept { return {c.value}; }
+	byte_out_packet outgoing_pack(std::uint8_t value) const noexcept { return {value}; }
+	word_out_packet outgoing_pack(std::uint16_t value) const noexcept { return {value}; }
+	block_out_packet outgoing_pack(::i2c_smbus_data const& d) const noexcept { return {&d}; }
+	byte_in_packet incoming_pack(std::uint8_t& out) const noexcept { return {&out}; }
+	word_in_packet incoming_pack(std::uint16_t& out) const noexcept { return {&out}; }
+	block_in_packet incoming_pack(::i2c_smbus_data& out) const noexcept { return {&out}; }
 
 	// send byte：只发 1 字节（放在 command 字段里）。
 	auto communicate(byte_out_packet v) const noexcept {

@@ -7,6 +7,7 @@
 #include <cstddef>
 
 using namespace ibus;
+using namespace ::nagisa::txrx;
 namespace spi = ibus::stm32f4::spi;
 
 // 只接 set_value() 的 receiver：轮询的 port 不会失败，没有错误通道。
@@ -30,15 +31,15 @@ int main() {
 	std::array<std::byte, 1> cmd{std::byte{0x9F}};
 	std::array<std::byte, 3> id{};
 	cs(true);
-	run(communicate(p, send_pack(p, std::span<std::byte const>(cmd))));
-	run(communicate(p, receive_pack(p, std::span(id))));
+	run(communicate(p, outgoing_pack(p, std::span<std::byte const>(cmd))));
+	run(communicate(p, incoming_pack(p, std::span(id))));
 	cs(false);
 
 	// 全双工：同一段时钟里发 cmd2、收 rx2
 	std::array<std::byte, 4> cmd2{std::byte{0x03}, std::byte{0}, std::byte{0}, std::byte{0}};
 	std::array<std::byte, 4> rx2{};
 	cs(true);
-	run(communicate(p, transceive_pack(p, std::span<std::byte const>(cmd2), std::span(rx2))));
+	run(communicate(p, ::nagisa::txrx::details::transceive_pack(p, std::span<std::byte const>(cmd2), std::span(rx2))));
 	cs(false);
 
 	for (;;) {}

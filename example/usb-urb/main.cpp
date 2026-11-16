@@ -20,6 +20,7 @@
 
 int main(int argc, char** argv) {
 	using namespace ibus;
+using namespace ::nagisa::txrx;
 	if (argc < 4) {
 		std::printf("usage: %s /dev/bus/usb/BBB/DDD interface in-endpoint\n", argv[0]);
 		return 1;
@@ -36,7 +37,7 @@ int main(int argc, char** argv) {
 		std::jthread reaping([&] { stdexec::sync_wait(reaper.run_one()); });  // 收割 1 个 URB
 
 		std::array<std::byte, 512> buf{};
-		auto [n] = stdexec::sync_wait(communicate(in, receive_pack(in, std::span(buf)))).value();
+		auto [n] = stdexec::sync_wait(communicate(in, incoming_pack(in, std::span(buf)))).value();
 		std::printf("bulk in: %zu bytes\n", n);
 		reaping.join();
 		::ioctl(fd, USBDEVFS_RELEASEINTERFACE, &ifc);

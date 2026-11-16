@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ibus/cpo.hpp>
+#include <nagisa/txrx/port.h>
 #include <ibus/sender.hpp>
 
 #include <atomic>
@@ -14,15 +14,15 @@
 #include <sys/socket.h>
 
 // AF_XDP：四个用户态与内核共享的单生产者 / 单消费者环。当作协议直接收发：
-//   communicate(send_pack(...)) 把一个描述直接写进环里的下一个槽位（不发布）；
-//   communicate(send_pack(publish)) 推进 producer 发布出去（TX 环还会 sendto 唤醒内核）；
-//   communicate(receive_pack()) 取下一个描述：返回指向环里那一项的指针，没有就是 nullptr（不拷贝）；
-//   communicate(send_pack(publish)) 在消费者一侧发布 consumer，归还已取出的槽位。
+//   communicate(outgoing_pack(...)) 把一个描述直接写进环里的下一个槽位（不发布）；
+//   communicate(outgoing_pack(publish)) 推进 producer 发布出去（TX 环还会 sendto 唤醒内核）；
+//   communicate(incoming_pack()) 取下一个描述：返回指向环里那一项的指针，没有就是 nullptr（不拷贝）；
+//   communicate(outgoing_pack(publish)) 在消费者一侧发布 consumer，归还已取出的槽位。
 // communicate 都返回 sender，start 时执行；sender 里记的是 port 的地址，start 之前 port 必须还活着。
 // port 不持有资源：AF_XDP socket、UMEM 注册、环的 mmap、bind 都由用户做，port 只记下环的位置。
 namespace ibus::af_xdp {
 
-// 发布已写进环里的描述（send_pack 的参数）。
+// 发布已写进环里的描述（outgoing_pack 的参数）。
 struct publish_t {};
 inline constexpr publish_t publish{};
 
@@ -31,7 +31,7 @@ inline std::uint32_t load(std::uint32_t* p) noexcept { return std::atomic_ref(*p
 inline void store(std::uint32_t* p, std::uint32_t v) noexcept { std::atomic_ref(*p).store(v, std::memory_order_release); }
 }  // namespace detail
 
-// concept：生产者一侧（fill 环、TX 环）。send_pack(Desc) 写进下一个槽位，send_pack(publish) 发布，完成值都为空。
+// concept：生产者一侧（fill 环、TX 环）。outgoing_pack(Desc) 写进下一个槽位，outgoing_pack(publish) 发布，完成值都为空。
 // producer 的参考 receiver：正好接得住 producer 里各组合发出的完成；用户的 receiver 照这个写，作为 producer 的 R 参数检查。
 struct producer_receiver {
 	using receiver_concept = stdexec::receiver_t;
@@ -40,12 +40,12 @@ struct producer_receiver {
 };
 template <class P, class Desc, class R = producer_receiver>
 concept producer = requires(P& p, Desc d) {
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, d))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, publish))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, d))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, publish))), R>;
 };
 
-// concept：消费者一侧（RX 环、completion 环）。receive_pack() 取下一个描述，完成值是指向它的指针（没有是 nullptr）；
-// send_pack(publish) 归还，完成值为空。
+// concept：消费者一侧（RX 环、completion 环）。incoming_pack() 取下一个描述，完成值是指向它的指针（没有是 nullptr）；
+// outgoing_pack(publish) 归还，完成值为空。
 // consumer 的参考 receiver：正好接得住 consumer 里各组合发出的完成；用户的 receiver 照这个写，作为 consumer 的 R 参数检查。
 template <class Desc>
 struct consumer_receiver {
@@ -55,8 +55,8 @@ struct consumer_receiver {
 };
 template <class P, class Desc, class R = consumer_receiver<Desc>>
 concept consumer = requires(P& p) {
-	requires stdexec::sender_to<decltype(communicate(p, receive_pack(p))), R>;
-	requires stdexec::sender_to<decltype(communicate(p, send_pack(p, publish))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::incoming_pack(p))), R>;
+	requires stdexec::sender_to<decltype(::nagisa::txrx::communicate(p, ::nagisa::txrx::outgoing_pack(p, publish))), R>;
 };
 
 // 一个已 mmap 的环（XDP_MMAP_OFFSETS 给出 producer / consumer / desc 偏移），作为生产者一侧的 port。
@@ -80,8 +80,8 @@ struct producer_port {
 	};
 	struct publish_packet {};
 
-	write_packet send_pack(Desc d) const noexcept { return {d}; }
-	publish_packet send_pack(publish_t) const noexcept { return {}; }
+	write_packet outgoing_pack(Desc d) const noexcept { return {d}; }
+	publish_packet outgoing_pack(publish_t) const noexcept { return {}; }
 
 	// 写进下一个槽位（不发布）。空位不够是用户的逻辑错误。
 	auto communicate(write_packet p) noexcept {
@@ -115,8 +115,8 @@ struct consumer_port {
 	struct read_packet {};
 	struct publish_packet {};
 
-	read_packet receive_pack() const noexcept { return {}; }
-	publish_packet send_pack(publish_t) const noexcept { return {}; }
+	read_packet incoming_pack() const noexcept { return {}; }
+	publish_packet outgoing_pack(publish_t) const noexcept { return {}; }
 
 	// 取下一个描述：指向环里的那一项，归还（publish）之前一直有效；没有就是 nullptr。
 	auto communicate(read_packet) noexcept {
