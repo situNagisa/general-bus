@@ -4,20 +4,14 @@ ESP32-S3 / C++26 modules 的 JY901B 示例入口，依赖 `gbus::esp`、nagisa�
 
 当前验证依赖并输出启动日志，尚未配置传感器通信，不读取 JY901B 数据。
 
-独立构建：
+在仓库根目录构建，工具链由用户或 preset 指定：
 
-```sh
-cmake -S demo/hello-jy901b -B build/hello-jy901b -G Ninja
-cmake --build build/hello-jy901b
-cmake --install build/hello-jy901b
+```powershell
+cmake -S . -B build/jy901b -G Ninja -DGBUS_DEMOS=hello-jy901b -DCMAKE_TOOLCHAIN_FILE="$env:IDF_PATH/tools/cmake/toolchain-esp32s3.cmake"
+cmake --build build/jy901b
+cmake --install build/jy901b
 ```
 
-同时构建两个 demo：
+固件位于 `install/hello-jy901b/`。ESP-IDF 固件 demo 使用不同构建目录，避免 SDK 全局目标重名。
 
-```sh
-cmake --preset default -DGBUS_DEMOS="hello-esp;hello-jy901b"
-cmake --build --preset default
-cmake --install build/default
-```
-
-固件位于 `install/hello-jy901b/`。为避开 GCC 16.2 对 stdexec 的 modules 编译崩溃，仅依赖适配源文件关闭模块扫描；业务入口仍使用具名模块。
+为避开 GCC 16.2 对 stdexec 的 modules 编译崩溃，仅依赖适配源文件关闭模块扫描；业务入口仍使用具名模块。
