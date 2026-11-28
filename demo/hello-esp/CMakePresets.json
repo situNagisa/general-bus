@@ -4,7 +4,7 @@
   "configurePresets": [
     {
       "name": "esp32s3",
-      "displayName": "ESP32-S3 / ESP-IDF 6.1+ / C++26 modules",
+      "displayName": "ESP32-S3 / ESP-IDF master / GCC 16 / C++26 modules",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {

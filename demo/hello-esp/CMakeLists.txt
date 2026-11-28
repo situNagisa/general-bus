@@ -32,14 +32,15 @@ include("${ESP_IDF_ROOT}/tools/cmake/idf.cmake")
 idf_build_process(esp32s3
     PROJECT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
     PROJECT_NAME hello_esp
-    COMPONENTS freertos esp_system log esptool_py
+    COMPONENTS freertos esp_system log esptool_py esp_driver_i2c
     SDKCONFIG "${CMAKE_CURRENT_BINARY_DIR}/sdkconfig"
     SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults"
     BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}"
 )
 
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../sdk/esp" "${CMAKE_CURRENT_BINARY_DIR}/sdk/esp")
+
 add_executable(hello_esp.elf src/main.cpp)
-target_include_directories(hello_esp.elf PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_sources(hello_esp.elf PRIVATE
     FILE_SET CXX_MODULES FILES src/hello.cppm
 )
@@ -50,6 +51,7 @@ set_target_properties(hello_esp.elf PROPERTIES
     CXX_EXTENSIONS NO
 )
 target_link_libraries(hello_esp.elf PRIVATE
+    gbus::esp
     idf::freertos
     idf::esp_system
     idf::log
