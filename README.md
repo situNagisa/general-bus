@@ -19,3 +19,8 @@ python -m esp_idf_monitor -p COM4 hello_esp.elf
 ```
 
 将 `COM4` 替换为实际串口。ESP-IDF 固件 demo 请分别使用独立构建目录，避免 SDK 全局目标重名。
+
+电脑通信示例：
+
+- [hello-wifi](demo/hello-wifi/README.md)：开发板热点和 TCP 回显，附 Python 客户端。
+- [hello-bt](demo/hello-bt/README.md)：BLE GATT 读写回显，附 Python 客户端。

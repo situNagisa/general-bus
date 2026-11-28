@@ -30,10 +30,40 @@
       "cacheVariables": {
         "GBUS_DEMO": "hello-esp"
       }
+    },
+    {
+      "name": "hello-wifi",
+      "inherits": "esp32s3",
+      "binaryDir": "${sourceDir}/build/hello-wifi",
+      "cacheVariables": {
+        "GBUS_DEMO": "hello-wifi"
+      }
+    },
+    {
+      "name": "hello-bt",
+      "inherits": "esp32s3",
+      "binaryDir": "${sourceDir}/build/hello-bt",
+      "cacheVariables": {
+        "GBUS_DEMO": "hello-bt"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "hello-jy901b", "configurePreset": "hello-jy901b" }
-    , { "name": "hello-esp", "configurePreset": "hello-esp" }
+    {
+      "name": "hello-jy901b",
+      "configurePreset": "hello-jy901b"
+    },
+    {
+      "name": "hello-esp",
+      "configurePreset": "hello-esp"
+    },
+    {
+      "name": "hello-wifi",
+      "configurePreset": "hello-wifi"
+    },
+    {
+      "name": "hello-bt",
+      "configurePreset": "hello-bt"
+    }
   ]
 }
