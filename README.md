@@ -6,9 +6,9 @@ ESP32-S3 的 C++26 modules 示例，每秒输出计数和剩余堆内存。
 在仓库根目录构建，工具链由用户或 preset 显式指定：
 
 ```powershell
-cmake --preset default -DGBUS_DEMOS=hello-esp -DCMAKE_TOOLCHAIN_FILE="$env:IDF_PATH/tools/cmake/toolchain-esp32s3.cmake"
-cmake --build --preset default
-cmake --install build/default
+cmake --preset hello-esp
+cmake --build --preset hello-esp
+cmake --install build/hello-esp
 ```
 
 固件导出到 `install/hello-esp/`。在该目录执行：
