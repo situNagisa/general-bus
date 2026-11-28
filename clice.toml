@@ -1,0 +1,15 @@
+default_configuration = "debug"
+
+[[rules]]
+configuration = "debug"
+
+[[rules]]
+configuration = "release"
+
+[[rules]]
+patterns = ["**/*"]
+default_command = "clang++ -std=c++26 -I${workspace}/include"
+# append = ["-isystem", "${workspace}"]
+compile_commands = ["build/hello-esp"]
+
+

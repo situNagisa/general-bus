@@ -1,0 +1,47 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "hello-esp",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/hello-esp-master",
+      "cacheVariables": {
+        "GBUS_ESP_COMPILER": "gcc",
+        "GBUS_PROJECT": "hello-esp",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/install"
+      }
+    },
+    {
+      "name": "hello-esp-clang",
+      "inherits": "hello-esp",
+      "binaryDir": "${sourceDir}/build/hello-esp-clang",
+      "cacheVariables": {
+        "GBUS_ESP_COMPILER": "clang"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "hello-esp",
+      "configurePreset": "hello-esp"
+    },
+    {
+      "name": "hello-esp-clang",
+      "configurePreset": "hello-esp-clang"
+    },
+    {
+      "name": "hello-esp-flash",
+      "configurePreset": "hello-esp",
+      "targets": [
+        "flash"
+      ]
+    },
+    {
+      "name": "hello-esp-menuconfig",
+      "configurePreset": "hello-esp",
+      "targets": [
+        "menuconfig"
+      ]
+    }
+  ]
+}
