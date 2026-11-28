@@ -1,12 +1,7 @@
 cmake_minimum_required(VERSION 4.4)
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    include(cmake/esp32s3.cmake)
-    project(hello_esp VERSION 0.1.0 LANGUAGES C CXX ASM)
-    if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-        get_filename_component(_gbus_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
-        set(CMAKE_INSTALL_PREFIX "${_gbus_root}/install" CACHE PATH "Install directory" FORCE)
-    endif()
+if(NOT PROJECT_NAME STREQUAL "gbus")
+    message(FATAL_ERROR "Configure from the repository root with cmake --preset hello-esp.")
 endif()
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
