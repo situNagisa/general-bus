@@ -1,23 +1,29 @@
 # hello-esp
 
 ESP32-S3 的 C++26 modules 示例，每秒输出计数和剩余堆内存。
+需要已激活的 ESP-IDF master（6.3+）、GCC 16+、CMake 4.4+ 和 Ninja。
 
-需要已激活的 ESP-IDF master 环境（6.3+）、GCC 16+、CMake 4.4+ 和 Ninja。
-
-在仓库根目录构建并导出固件：
+独立构建（仓库根目录执行）：
 
 ```sh
-cmake --preset hello-esp
-cmake --build --preset hello-esp
-cmake --install build/hello-esp-master --component hello-esp
+cmake -S demo/hello-esp -B build/hello-esp -G Ninja
+cmake --build build/hello-esp
+cmake --install build/hello-esp
 ```
 
-固件位于 `install/hello-esp/`，包含应用、bootloader、分区表及烧录参数。
+通过根项目构建：
 
 ```sh
-cd install/hello-esp
+cmake --preset default -DGBUS_DEMOS=hello-esp
+cmake --build --preset default
+cmake --install build/default
+```
+
+固件导出到 `install/hello-esp/`。在该目录执行：
+
+```sh
 python -m esptool --chip esp32s3 --port COM4 write-flash '@flash_args'
 python -m esp_idf_monitor -p COM4 hello_esp.elf
 ```
 
-将 `COM4` 替换为实际串口。使用 `cmake --build --preset hello-esp-menuconfig` 修改板级配置。
+将 `COM4` 替换为实际串口。
