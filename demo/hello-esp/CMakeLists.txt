@@ -32,3 +32,4 @@ gbus_idf_finalize(${target}
     SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig"
     SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults"
 )
+gbus_idf_install_demo(${target} NAME "${GBUS_DEMO}")

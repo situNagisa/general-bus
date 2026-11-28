@@ -114,5 +114,44 @@ function(gbus_idf_finalize app_target)
     endforeach()
 
     target_link_libraries(${app_target} PRIVATE gbus::idf_flags)
+    set_target_properties(${app_target} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
     idf_build_executable(${app_target})
+endfunction()
+
+function(gbus_idf_install_demo app_target)
+    cmake_parse_arguments(ARG "" "NAME;DESTINATION" "" ${ARGN})
+
+    idf_build_get_property(_build_dir BUILD_DIR)
+    idf_build_get_property(_app_name  EXECUTABLE_NAME)
+    idf_build_get_property(_sdkconfig SDKCONFIG)
+
+    if(NOT ARG_NAME)
+        set(ARG_NAME "${_app_name}")
+    endif()
+    if(NOT ARG_DESTINATION)
+        set(ARG_DESTINATION "demo/${ARG_NAME}")
+    endif()
+
+    install(FILES
+        "$<TARGET_FILE:${app_target}>"
+        "${_build_dir}/${_app_name}.bin"
+        "${_build_dir}/flash_args"
+        "${_build_dir}/flasher_args.json"
+        "${_sdkconfig}"
+        DESTINATION "${ARG_DESTINATION}"
+    )
+    install(FILES "${_build_dir}/${_app_name}.map"
+        DESTINATION "${ARG_DESTINATION}"
+        OPTIONAL
+    )
+    install(FILES "${_build_dir}/bootloader/bootloader.bin"
+        DESTINATION "${ARG_DESTINATION}/bootloader"
+        OPTIONAL
+    )
+    install(FILES "${_build_dir}/partition_table/partition-table.bin"
+        DESTINATION "${ARG_DESTINATION}/partition_table"
+        OPTIONAL
+    )
 endfunction()
