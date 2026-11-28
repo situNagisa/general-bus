@@ -1,15 +1,15 @@
-default_configuration = "debug"
+default_configuration = "demo/hello-jy901b"
 
 [[rules]]
-configuration = "debug"
+configuration = "demo/hello-esp"
+compile_commands = ["build/hello-esp"]
 
 [[rules]]
-configuration = "release"
+configuration = "demo/hello-jy901b"
+compile_commands = ["build/hello-jy901b"]
 
 [[rules]]
 patterns = ["**/*"]
 default_command = "clang++ -std=c++26 -I${workspace}/include"
-# append = ["-isystem", "${workspace}"]
-compile_commands = ["build/hello-esp"]
 
 

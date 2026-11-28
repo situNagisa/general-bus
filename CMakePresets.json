@@ -2,13 +2,38 @@
   "version": 6,
   "configurePresets": [
     {
-      "name": "default",
+      "name": "esp32s3",
+      "hidden": true,
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/default",
-      "cacheVariables": { "CMAKE_INSTALL_PREFIX": "${sourceDir}/install" }
+      "toolchainFile": "$env{IDF_PATH}/tools/cmake/toolchain-esp32s3.cmake",
+      "binaryDir": "${sourceDir}/build/esp32s3",
+      "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/install",
+        "IDF_TARGET": "esp32s3"
+      },
+      "environment": {
+        "IDF_CCACHE_ENABLE": "1"
+      }
+    },
+    {
+      "name": "hello-jy901b",
+      "inherits": "esp32s3",
+      "binaryDir": "${sourceDir}/build/hello-jy901b",
+      "cacheVariables": {
+        "GBUS_DEMO": "hello-jy901b"
+      }
+    },
+    {
+      "name": "hello-esp",
+      "inherits": "esp32s3",
+      "binaryDir": "${sourceDir}/build/hello-esp",
+      "cacheVariables": {
+        "GBUS_DEMO": "hello-esp"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "default", "configurePreset": "default" }
+    { "name": "hello-jy901b", "configurePreset": "hello-jy901b" }
+    , { "name": "hello-esp", "configurePreset": "hello-esp" }
   ]
 }

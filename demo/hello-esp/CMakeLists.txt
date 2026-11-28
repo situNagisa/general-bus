@@ -1,71 +1,34 @@
-cmake_minimum_required(VERSION 4.4)
+set(IDF_SUPPORTED_TARGETS esp32s3)
 
-list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
-find_package(ESP-IDF 6.3 REQUIRED MODULE)
-set(IDF_TARGET esp32s3 CACHE STRING "ESP-IDF target")
-if(NOT IDF_TARGET STREQUAL "esp32s3")
-    message(FATAL_ERROR "This demo requires ESP32-S3")
-endif()
-enable_language(C CXX ASM)
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
-    message(FATAL_ERROR "hello-esp requires the master toolchain with GCC 16 or newer.")
+if(NOT IDF_TARGET IN_LIST IDF_SUPPORTED_TARGETS)
+    message(FATAL_ERROR "Unsupported IDF_TARGET='${IDF_TARGET}', supported: ${IDF_SUPPORTED_TARGETS}")
 endif()
 
-if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    get_filename_component(_esp_clang_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    set(_scanner_suffix "")
-    if(CMAKE_HOST_WIN32)
-        set(_scanner_suffix ".exe")
-    endif()
-    if(NOT EXISTS "${_esp_clang_bin}/clang-scan-deps${_scanner_suffix}")
-        message(FATAL_ERROR
-            "C++ modules require Espressif's matching clang-scan-deps beside clang++. "
-            "The desktop LLVM scanner does not support ESP32-S3. Use the esp32s3 GCC preset.")
-    endif()
-    set(CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS
-        "${_esp_clang_bin}/clang-scan-deps${_scanner_suffix}")
-endif()
+include(GbusEsp)
 
-include("${ESP_IDF_ROOT}/tools/cmake/idf.cmake")
-idf_build_process(esp32s3
-    PROJECT_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
-    PROJECT_NAME hello_esp
-    COMPONENTS freertos esp_system log esptool_py
-    SDKCONFIG "${CMAKE_CURRENT_BINARY_DIR}/sdkconfig"
-    SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults"
-    BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}"
-)
-
-add_executable(hello_esp.elf src/main.cpp)
-target_sources(hello_esp.elf PRIVATE
+set(target hello_esp.elf)
+add_executable(${target} src/main.cpp)
+target_sources(${target} PRIVATE
     FILE_SET CXX_MODULES FILES src/hello.cppm
 )
-target_compile_features(hello_esp.elf PRIVATE cxx_std_26)
-set_target_properties(hello_esp.elf PROPERTIES
+target_compile_features(${target} PRIVATE cxx_std_26)
+set_target_properties(${target} PROPERTIES
     CXX_STANDARD 26
     CXX_STANDARD_REQUIRED YES
     CXX_EXTENSIONS NO
 )
-target_link_libraries(hello_esp.elf PRIVATE
-    idf::freertos
-    idf::esp_system
-    idf::log
-)
-idf_build_get_property(esp_compile_definitions COMPILE_DEFINITIONS)
-target_compile_definitions(hello_esp.elf PRIVATE ${esp_compile_definitions})
-idf_build_executable(hello_esp.elf)
 
-install(FILES
-    "$<TARGET_FILE:hello_esp.elf>"
-    "${CMAKE_CURRENT_BINARY_DIR}/hello_esp.bin"
-    "${CMAKE_CURRENT_BINARY_DIR}/flash_args"
-    "${CMAKE_CURRENT_BINARY_DIR}/flasher_args.json"
-    DESTINATION hello-esp
-    COMPONENT hello-esp
+find_package(ESP-IDF 6.3 REQUIRED MODULE)
+include("${ESP_IDF_ROOT}/tools/cmake/idf.cmake")
+
+gbus_target_idf_components(${target} PRIVATE
+    freertos
+    esp_system
+    log
 )
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bootloader/bootloader.bin"
-    DESTINATION hello-esp/bootloader COMPONENT hello-esp)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/partition_table/partition-table.bin"
-    DESTINATION hello-esp/partition_table COMPONENT hello-esp)
+
+gbus_idf_finalize(${target}
+    TARGET ${IDF_TARGET}
+    SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig"
+    SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults"
+)

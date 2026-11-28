@@ -1,16 +1,19 @@
-cmake_minimum_required(VERSION 4.4)
-
-if(NOT COMMAND idf_component_register)
-    message(FATAL_ERROR "Register sdk/esp with idf_build_component() before idf_build_process().")
-endif()
-
-idf_component_register(INCLUDE_DIRS include REQUIRES esp_driver_i2c)
-
 find_package(nagisa REQUIRED)
 find_package(stdexec REQUIRED)
 
-add_library(gbus::esp ALIAS ${COMPONENT_LIB})
-target_compile_features(${COMPONENT_LIB} INTERFACE cxx_std_26)
-target_link_libraries(${COMPONENT_LIB} INTERFACE nagisa::nagisa STDEXEC::stdexec)
-idf_build_get_property(_esp_definitions COMPILE_DEFINITIONS)
-target_compile_definitions(${COMPONENT_LIB} INTERFACE ${_esp_definitions})
+add_library(gbus_esp INTERFACE)
+add_library(gbus::esp ALIAS gbus_esp)
+
+target_include_directories(gbus_esp INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_compile_features(gbus_esp INTERFACE cxx_std_26)
+target_link_libraries(gbus_esp INTERFACE
+    nagisa::nagisa
+    STDEXEC::stdexec
+)
+
+# 唯一声明处：既负责拉起 IDF 组件构建，也负责自动链接 idf::esp_driver_i2c
+gbus_target_idf_components(gbus_esp INTERFACE
+    esp_driver_i2c
+)
