@@ -46,6 +46,14 @@
       "cacheVariables": {
         "GBUS_DEMO": "hello-bt"
       }
+    },
+    {
+      "name": "hello-stream",
+      "inherits": "esp32s3",
+      "binaryDir": "${sourceDir}/build/hello-stream",
+      "cacheVariables": {
+        "GBUS_DEMO": "hello-stream"
+      }
     }
   ],
   "buildPresets": [
@@ -64,6 +72,10 @@
     {
       "name": "hello-bt",
       "configurePreset": "hello-bt"
+    },
+    {
+      "name": "hello-stream",
+      "configurePreset": "hello-stream"
     }
   ]
 }
