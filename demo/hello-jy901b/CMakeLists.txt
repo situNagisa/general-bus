@@ -16,6 +16,7 @@ add_executable(${target}
 target_sources(${target} PRIVATE
     FILE_SET CXX_MODULES FILES src/hello.cppm
 )
+set_source_files_properties(src/dependencies.cpp PROPERTIES CXX_SCAN_FOR_MODULES OFF)
 target_compile_features(${target} PRIVATE cxx_std_26)
 set_target_properties(${target} PROPERTIES
     CXX_STANDARD 26

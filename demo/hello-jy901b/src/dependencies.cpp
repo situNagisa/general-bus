@@ -1,4 +1,3 @@
-#include <esp/i2c.h>
 #include <stdexec/execution.hpp>
 
 extern "C" void check_dependencies()
