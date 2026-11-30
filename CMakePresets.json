@@ -62,6 +62,14 @@
       "cacheVariables": {
         "GBUS_DEMO": "hello-st7735s"
       }
+    },
+    {
+      "name": "hello-inmp441",
+      "inherits": "esp32s3",
+      "binaryDir": "${sourceDir}/build/hello-inmp441",
+      "cacheVariables": {
+        "GBUS_DEMO": "hello-inmp441"
+      }
     }
   ],
   "buildPresets": [
@@ -88,6 +96,10 @@
     {
       "name": "hello-st7735s",
       "configurePreset": "hello-st7735s"
+    },
+    {
+      "name": "hello-inmp441",
+      "configurePreset": "hello-inmp441"
     }
   ]
 }

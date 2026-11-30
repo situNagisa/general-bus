@@ -27,3 +27,5 @@ python -m esp_idf_monitor -p COM4 hello_esp.elf
 - [hello-stream](demo/hello-stream/README.md)：同一固件提供 Wi-Fi / BLE 二进制流回传，附文件传输与校验客户端。
 
 屏幕示例：[hello-st7735s](demo/hello-st7735s/README.md)，SPI 屏幕色条、文字与动态数据刷新。
+
+麦克风示例：[hello-inmp441](demo/hello-inmp441/README.md)，I2S 收音、BLE 音频传输和电脑实时波形。
