@@ -54,6 +54,14 @@
       "cacheVariables": {
         "GBUS_DEMO": "hello-stream"
       }
+    },
+    {
+      "name": "hello-st7735s",
+      "inherits": "esp32s3",
+      "binaryDir": "${sourceDir}/build/hello-st7735s",
+      "cacheVariables": {
+        "GBUS_DEMO": "hello-st7735s"
+      }
     }
   ],
   "buildPresets": [
@@ -76,6 +84,10 @@
     {
       "name": "hello-stream",
       "configurePreset": "hello-stream"
+    },
+    {
+      "name": "hello-st7735s",
+      "configurePreset": "hello-st7735s"
     }
   ]
 }

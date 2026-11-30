@@ -25,3 +25,5 @@ python -m esp_idf_monitor -p COM4 hello_esp.elf
 - [hello-wifi](demo/hello-wifi/README.md)：开发板热点和 TCP 回显，附 Python 客户端。
 - [hello-bt](demo/hello-bt/README.md)：BLE GATT 读写回显，附 Python 客户端。
 - [hello-stream](demo/hello-stream/README.md)：同一固件提供 Wi-Fi / BLE 二进制流回传，附文件传输与校验客户端。
+
+屏幕示例：[hello-st7735s](demo/hello-st7735s/README.md)，SPI 屏幕色条、文字与动态数据刷新。
