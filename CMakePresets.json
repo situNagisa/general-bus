@@ -70,6 +70,14 @@
       "cacheVariables": {
         "GBUS_DEMO": "hello-inmp441"
       }
+    },
+    {
+      "name": "hello-asr",
+      "inherits": "esp32s3",
+      "binaryDir": "${sourceDir}/build/hello-asr",
+      "cacheVariables": {
+        "GBUS_DEMO": "hello-asr"
+      }
     }
   ],
   "buildPresets": [
@@ -100,6 +108,10 @@
     {
       "name": "hello-inmp441",
       "configurePreset": "hello-inmp441"
+    },
+    {
+      "name": "hello-asr",
+      "configurePreset": "hello-asr"
     }
   ]
 }

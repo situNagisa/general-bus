@@ -29,3 +29,5 @@ python -m esp_idf_monitor -p COM4 hello_esp.elf
 屏幕示例：[hello-st7735s](demo/hello-st7735s/README.md)，SPI 屏幕色条、文字与动态数据刷新。
 
 麦克风示例：[hello-inmp441](demo/hello-inmp441/README.md)，I2S 收音、BLE 音频传输和电脑实时波形。
+
+语音识别：[hello-asr](demo/hello-asr/README.md)，Wi-Fi 实时音频传输和电脑本地 Whisper 分段转写。
