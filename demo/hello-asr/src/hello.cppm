@@ -16,6 +16,7 @@ module;
 #include "nvs_flash.h"
 
 export module hello;
+import asr_bt;
 
 namespace {
 constexpr auto tag = "hello-asr";
@@ -33,11 +34,11 @@ struct audio_block {
 
 void capture(void*)
 {
-    std::int32_t raw[320];
+    std::int32_t raw[120];
     std::uint32_t index = 0;
     for (;;) {
         std::size_t received = 0;
-        ESP_ERROR_CHECK(i2s_channel_read(microphone, raw, sizeof(raw), &received, 1000));
+        ESP_ERROR_CHECK(i2s_channel_read(microphone, raw, audio_samples_per_block() * sizeof(raw[0]), &received, 1000));
         if (received == 0 || received % 4 != 0) {
             continue;
         }
@@ -49,6 +50,7 @@ void capture(void*)
             block.pcm[i * 2] = sample & 0xff;
             block.pcm[i * 2 + 1] = sample >> 8;
         }
+        publish_audio(index, block.pcm, block.samples);
         index += block.samples;
         if (xQueueSend(audio_queue, &block, 0) != pdTRUE) {
             audio_block discarded;
@@ -112,6 +114,7 @@ export void run_hello()
         result = nvs_flash_init();
     }
     ESP_ERROR_CHECK(result);
+    start_bt();
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     channel.dma_frame_num = 120;
     ESP_ERROR_CHECK(i2s_new_channel(&channel, nullptr, &microphone));
