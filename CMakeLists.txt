@@ -12,7 +12,6 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 endif()
 
 include(GbusEsp)
-add_subdirectory(sdk/esp)
 
 if(GBUS_DEMO)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/demo/${GBUS_DEMO}/CMakeLists.txt")

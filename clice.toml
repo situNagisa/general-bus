@@ -1,12 +1,35 @@
-default_configuration = "demo/hello-jy901b"
+default_configuration = "debug"
 
 [[rules]]
-configuration = "demo/hello-esp"
+configuration = "debug"
+
+[[rules]]
+patterns = ["demo/hello-esp/**/*"]
 compile_commands = ["build/hello-esp"]
 
 [[rules]]
-configuration = "demo/hello-jy901b"
+patterns = ["demo/hello-jy901b/**/*", "sdk/esp/**/*"]
 compile_commands = ["build/hello-jy901b"]
+
+[[rules]]
+patterns = ["demo/hello-wifi/**/*"]
+compile_commands = ["build/hello-wifi"]
+
+[[rules]]
+patterns = ["demo/hello-bt/**/*"]
+compile_commands = ["build/hello-bt"]
+
+[[rules]]
+patterns = ["demo/hello-stream/**/*"]
+compile_commands = ["build/hello-stream"]
+
+[[rules]]
+patterns = ["demo/hello-st7735s/**/*"]
+compile_commands = ["build/hello-st7735s"]
+
+[[rules]]
+patterns = ["demo/hello-asr/**/*"]
+compile_commands = ["build/hello-asr"]
 
 [[rules]]
 patterns = ["**/*"]

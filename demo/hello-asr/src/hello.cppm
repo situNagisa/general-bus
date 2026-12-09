@@ -14,6 +14,14 @@ module;
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "nvs_flash.h"
+#include <cstddef>
+#include <cstdint>
+
+#include <stdexec/execution.hpp>
+#include <exec/create.hpp>
+#include <exec/repeat_until.hpp>
+
+#include <nagisa/txrx/port.h>
 
 export module hello;
 import asr_bt;
@@ -59,6 +67,53 @@ void capture(void*)
         }
     }
 }
+
+struct lwip_socket_port
+{
+	int client;
+
+	constexpr auto send(::nagisa::txrx::range_t, ::std::span<char const> data) const noexcept
+	{
+		return ::exec::create<::stdexec::set_value_t(ssize_t), ::stdexec::set_error_t(int)>([this, data](auto& context) noexcept{
+			auto result = ::send(client, data.data(), data.size(), 0);
+			if (result < 0)
+			{
+				::stdexec::set_error(::std::move(context.receiver), errno);
+				return;
+			}
+			::stdexec::set_value(::std::move(context.receiver), result);
+		});
+	}
+
+	constexpr auto send_retry(::nagisa::txrx::range_t, ::std::span<char const> data) const noexcept
+	{
+		// 1. 外层 just(data) | let_value：把 remaining 存在外层 operation_state 中，生命周期覆盖整个循环
+		return ::stdexec::just(data)
+			| ::stdexec::let_value([this](::std::span<char const>& remaining) noexcept {
+				// 2. 内层 just() | let_value：每次 repeat 时重新求值，读取最新的 remaining
+				return ::stdexec::just()
+					| ::stdexec::let_value([this, &remaining]() noexcept { return send(::nagisa::txrx::range, remaining); })
+					| ::stdexec::then([&remaining](ssize_t sent) noexcept -> bool {
+						remaining = remaining.subspan(static_cast<::std::size_t>(sent));
+						return remaining.empty(); // true = 结束循环，false = 继续发
+					})
+					| ::stdexec::let_error([](int err) noexcept {
+						return ::exec::create<::stdexec::set_value_t(bool), ::stdexec::set_error_t(int)>(
+							[err](auto& context) noexcept {
+								if (err == EINTR)
+								{
+									// 转回值通道返回 false，让 repeat_until 用未推进的 remaining 重试
+									::stdexec::set_value(::std::move(context.receiver), false);
+									return;
+								}
+								// 其他错误原样透传给 repeat_until，立即终止循环并向外传播
+								::stdexec::set_error(::std::move(context.receiver), err);
+							});
+					})
+					| ::exec::repeat_until();
+			});
+	}
+};
 
 bool send_all(int client, const void* data, int size)
 {
