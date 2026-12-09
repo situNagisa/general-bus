@@ -11,7 +11,7 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX "${PROJECT_SOURCE_DIR}/install" CACHE PATH "Install directory" FORCE)
 endif()
 
-include(GbusEsp)
+include(GBusEsp)
 
 if(GBUS_DEMO)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/demo/${GBUS_DEMO}/CMakeLists.txt")
