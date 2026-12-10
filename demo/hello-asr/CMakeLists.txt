@@ -6,6 +6,8 @@ endif()
 
 include(GBusEsp)
 
+add_subdirectory("${PROJECT_SOURCE_DIR}/sdk/esp" "${CMAKE_BINARY_DIR}/sdk_esp")
+
 set(target hello_asr.elf)
 add_executable(${target} src/main.cpp)
 target_sources(${target} PRIVATE
@@ -17,6 +19,8 @@ set_target_properties(${target} PROPERTIES
     CXX_STANDARD_REQUIRED YES
     CXX_EXTENSIONS NO
 )
+
+target_link_libraries(${target} PRIVATE gbus::esp)
 
 option(GBUS_INMP441_RIGHT "Read right microphone slot" OFF)
 target_compile_definitions(${target} PRIVATE GBUS_INMP441_RIGHT=$<BOOL:${GBUS_INMP441_RIGHT}>)

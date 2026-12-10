@@ -4,7 +4,7 @@ if(NOT IDF_TARGET IN_LIST IDF_SUPPORTED_TARGETS)
     message(FATAL_ERROR "Unsupported IDF_TARGET='${IDF_TARGET}', supported: ${IDF_SUPPORTED_TARGETS}")
 endif()
 
-include(GbusEsp)
+include(GBusEsp)
 
 add_subdirectory("${PROJECT_SOURCE_DIR}/sdk/esp" "${CMAKE_BINARY_DIR}/sdk_esp")
 
