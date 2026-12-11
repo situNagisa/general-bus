@@ -30,7 +30,7 @@ module;
 
 #include <esp/run_loop.h>
 
-export module inmp441;
+export module asr.inmp441;
 
 bool IRAM_ATTR on_recv_cb(i2s_chan_handle_t /*handle*/, i2s_event_data_t* event, void* user_ctx);
 
@@ -145,67 +145,19 @@ export namespace inmp441
 	}
 }
 
-void start()
-{
-	std::uint32_t sample_rate = 16000;
-    std::uint16_t samples_per_block = 120;
-    bool right_channel = false;
-    gpio_num_t bclk = GPIO_NUM_8;
-    gpio_num_t ws = GPIO_NUM_18;
-    gpio_num_t din = GPIO_NUM_6;
-
-	i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
-	chan_cfg.dma_frame_num = samples_per_block;
-	i2s_chan_handle_t rx_chan = nullptr;
-	ESP_ERROR_CHECK(i2s_new_channel(&chan_cfg, nullptr, &rx_chan));
-
-	i2s_std_config_t std_cfg{};
-	std_cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate);
-	std_cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO);
-	std_cfg.slot_cfg.slot_mask = right_channel ? I2S_STD_SLOT_RIGHT : I2S_STD_SLOT_LEFT;
-	std_cfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
-	std_cfg.gpio_cfg.bclk = bclk;
-	std_cfg.gpio_cfg.ws = ws;
-	std_cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
-	std_cfg.gpio_cfg.din = din;
-	ESP_ERROR_CHECK(i2s_channel_init_std_mode(rx_chan, &std_cfg));
-
-	i2s mic{ rx_chan };
-
-	::gbus::esp::run_loop<0> run_loop;
-	::TaskHandle_t mic_task = nullptr;
-	ESP_ERROR_CHECK(xTaskCreate(+[](void* arg) noexcept{
-		auto&& run_loop = *static_cast<::gbus::esp::run_loop<0>*>(arg);
-		run_loop.run();
-	}, "i2s_mic", 4096, &run_loop, 5, &mic_task) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-
-	auto solve_inmp441 = mic.receive_sequence()
-		| ::exec::transform_each(::stdexec::then([&](::std::span<::std::byte const> block) noexcept
-		{
-			assert(::std::ranges::size(block) % sizeof(::std::uint32_t) == 0);
-			return block
-				| ::std::views::chunk(sizeof(::std::uint32_t))
-				| ::std::views::transform(::inmp441::range_to_uint32)
-				| ::std::views::transform(::inmp441::extract_sample)
-				| ::std::views::transform(::inmp441::sample_to_pcm);
-		}))
-		| ::exec::ignore_all_values();
-
-}
-
 module : private;
 
 bool on_recv_cb(i2s_chan_handle_t /*handle*/, i2s_event_data_t* event, void* user_ctx)
 {
-    auto& self = *static_cast<i2s*>(user_ctx);
-    self._size = event->size;
+	auto& self = *static_cast<i2s*>(user_ctx);
+	self._size = event->size;
 
-    BaseType_t high_task_awoken = pdFALSE;
-    // ESP-IDF v5.3+ 为一级指针 event->dma_buf；v5.0~v5.2 改为 *(void**)event->data
-    xTaskNotifyFromISR(
-        self._task,
-        reinterpret_cast<std::uint32_t>(event->dma_buf),
-        eSetValueWithOverwrite,
-        &high_task_awoken);
-    return high_task_awoken == pdTRUE;
+	BaseType_t high_task_awoken = pdFALSE;
+	// ESP-IDF v5.3+ 为一级指针 event->dma_buf；v5.0~v5.2 改为 *(void**)event->data
+	xTaskNotifyFromISR(
+		self._task,
+		reinterpret_cast<std::uint32_t>(event->dma_buf),
+		eSetValueWithOverwrite,
+		&high_task_awoken);
+	return high_task_awoken == pdTRUE;
 }
