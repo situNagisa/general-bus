@@ -76,6 +76,17 @@ template <UBaseType_t NotifyIndex = 0, bool AllowIsr = false>
 class basic_run_loop {
 	static_assert(NotifyIndex < configTASK_NOTIFICATION_ARRAY_ENTRIES, "NotifyIndex exceeds CONFIG_FREERTOS_TASK_NOTIFICATION_ARRAY_ENTRIES in sdkconfig");
 
+	// 普通 sender 的启动哨兵：Action == no_action 时 start 直接入队
+	struct no_action {};
+
+public:
+	struct event;
+
+private:
+	// 普通路径直接指向 loop；事件路径指向 event，避免普通 sender/op 多存一个指针
+	template <class Action>
+	using source_type = std::conditional_t<std::same_as<Action, no_action>, basic_run_loop, event>;
+
 	// 1:1 复刻 ::stdexec::__task 侵入式节点（ESP32 上 sizeof(task_type) == 8 字节）
 	// 哨兵节点 _head 复用 _tail；普通任务节点复用 _execute 函数指针，避免虚表开销
 	struct task_type {
@@ -99,21 +110,11 @@ class basic_run_loop {
 		}
 	};
 
-	// 普通 schedule 的启动哨兵：Action == no_action 时 start 直接入队；
-	// 事件路径用真实动作替代它，先发布节点再触发外设
-	struct no_action {};
-
-	struct empty_pending {};
-
-	struct isr_pending {
-		task_type* _node = nullptr;
-	};
-
-	template <class Receiver, class Action = no_action>
+	template <class Receiver, class Action>
 	struct operation_type : task_type {
 		using operation_state_concept = ::stdexec::operation_state_t;
 
-		basic_run_loop* _loop;
+		source_type<Action>* _source;
 		[[no_unique_address]] Action _action;
 		[[no_unique_address]] Receiver _rcvr;
 
@@ -134,8 +135,8 @@ class basic_run_loop {
 			}
 		}
 
-		template <class Rcvr>
-		explicit operation_type(basic_run_loop* loop, Action const& action, Rcvr&& rcvr) noexcept(std::is_nothrow_copy_constructible_v<Action> && std::is_nothrow_constructible_v<Receiver, Rcvr>) : task_type{&_execute_impl}, _loop{loop}, _action{action}, _rcvr{static_cast<Rcvr&&>(rcvr)} {}
+		template <class Act, class Rcvr> requires(std::constructible_from<Action, Act>)
+		explicit operation_type(source_type<Action>* source, Act&& action, Rcvr&& rcvr) noexcept(std::is_nothrow_constructible_v<Action, Act> && std::is_nothrow_constructible_v<Receiver, Rcvr>) : task_type{&_execute_impl}, _source{source}, _action{static_cast<Act&&>(action)}, _rcvr{static_cast<Rcvr&&>(rcvr)} {}
 
 		operation_type(const operation_type&) = delete;
 		operation_type& operator=(const operation_type&) = delete;
@@ -144,11 +145,11 @@ class basic_run_loop {
 
 		void start() & noexcept {
 			if constexpr (std::same_as<Action, no_action>) {
-				_loop->_push_back(this);
+				_source->_push_back(this);
 			} else {
-				// 动作先搬到栈上：发布后节点可能被 ISR 立即完成并销毁，之后不得再访问本对象
+				// 动作先搬到栈上：节点发布后另一核可立即消费并销毁本 op，之后不得再访问
 				auto action = static_cast<Action&&>(_action);
-				_loop->_publish(this);
+				_source->_publish(this);
 				action();
 			}
 		}
@@ -180,7 +181,7 @@ class basic_run_loop {
 	struct schedule_task_type {
 		using sender_concept = ::stdexec::sender_t;
 
-		basic_run_loop* _loop;
+		source_type<Action>* _source;
 		[[no_unique_address]] Action _action;
 
 		struct env_type {
@@ -193,7 +194,11 @@ class basic_run_loop {
 		};
 
 		[[nodiscard]] auto get_env() const noexcept -> env_type {
-			return env_type{_loop};
+			if constexpr (std::same_as<Action, no_action>) {
+				return env_type{_source};
+			} else {
+				return env_type{_source->_loop};
+			}
 		}
 
 		// 适配 P3557 / 2025+ ::stdexec 静态 consteval 签名推导
@@ -213,9 +218,9 @@ class basic_run_loop {
 		}
 
 		template <::stdexec::receiver Receiver>
-		auto connect(Receiver&& rcvr) const noexcept(std::is_nothrow_copy_constructible_v<Action> && std::is_nothrow_constructible_v<std::decay_t<Receiver>, Receiver>) -> operation_type<std::decay_t<Receiver>, Action> {
+		auto connect(this auto&& self, Receiver&& rcvr) noexcept(std::is_nothrow_constructible_v<Action, decltype((static_cast<decltype(self)&&>(self)._action))> && std::is_nothrow_constructible_v<std::decay_t<Receiver>, Receiver>) -> operation_type<std::decay_t<Receiver>, Action> {
 			// C++17 强制拷贝消除：直接在调用方栈/父操作状态中原地构造不可移动的 operation_type
-			return operation_type<std::decay_t<Receiver>, Action>{_loop, _action, static_cast<Receiver&&>(rcvr)};
+			return operation_type<std::decay_t<Receiver>, Action>{self._source, static_cast<decltype(self)&&>(self)._action, static_cast<Receiver&&>(rcvr)};
 		}
 	};
 
@@ -231,13 +236,19 @@ class basic_run_loop {
 	TaskHandle_t _waiter = nullptr;
 	state_type _state = state_type::starting;
 
+	// 锁内公共部分：节点接到队尾并摘取可能休眠的消费者，返回需唤醒的句柄
+	[[gnu::always_inline]] TaskHandle_t _accept_locked(task_type* t) noexcept {
+		_head._tail = _head._tail->_next = t;
+		TaskHandle_t w = _waiter;
+		_waiter = nullptr;
+		return w;
+	}
+
 	[[gnu::always_inline]] void _push_back(task_type* t) noexcept {
 		t->_next = &_head;
 
 		_sync.lock();
-		_head._tail = _head._tail->_next = t;
-		TaskHandle_t w = _waiter;
-		_waiter = nullptr;
+		TaskHandle_t w = _accept_locked(t);
 		_sync.unlock();
 
 		// 仅在消费者真实处于休眠武装态时触发通知；必须在临界区外调用 FreeRTOS API
@@ -274,6 +285,60 @@ class basic_run_loop {
 
 public:
 	using scheduler = scheduler_type;
+
+	// 单等待者事件源：每个 event 各持一份未完成等待，互不覆盖；
+	// 节点发布后另一核可立即消费并销毁该 operation state，start 返回后不得再访问
+	// loop、event 与节点都由 ISR 直接读写，必须位于内部 RAM
+	struct event {
+		static_assert(AllowIsr, "event 仅在 isr_run_loop 上可用");
+
+		basic_run_loop* _loop;
+		task_type* _pending = nullptr;
+
+		explicit event(scheduler sched) noexcept : _loop{sched._loop} {}
+
+		event(const event&) = delete;
+		event& operator=(const event&) = delete;
+		event(event&&) = delete;
+		event& operator=(event&&) = delete;
+
+		template <class F> requires(std::is_nothrow_move_constructible_v<F> && std::is_nothrow_invocable_v<F&>)
+		[[nodiscard]] auto incite(F f) noexcept -> schedule_task_type<F> {
+			return schedule_task_type<F>{this, static_cast<F&&>(f)};
+		}
+
+		// 任务侧：发布本事件唯一的待领取节点，解锁后由调用方触发外设
+		[[gnu::always_inline]] void _publish(task_type* node) noexcept {
+			_loop->_sync.lock();
+			_pending = node;
+			_loop->_sync.unlock();
+		}
+
+		// ISR：摘取本事件待领取节点；无等待返回 nullptr
+		[[nodiscard, gnu::always_inline]] IRAM_ATTR task_type* claim_from_isr() noexcept {
+			portENTER_CRITICAL_ISR(&_loop->_sync._mux);
+			task_type* node = _pending;
+			_pending = nullptr;
+			portEXIT_CRITICAL_ISR(&_loop->_sync._mux);
+			return node;
+		}
+
+		// ISR：入 loop 队列并唤醒休眠消费者；提交后节点可被另一核立刻销毁，返回是否需要调用方 yield
+		[[nodiscard, gnu::always_inline]] IRAM_ATTR bool submit_from_isr(task_type* node) noexcept {
+			node->_next = &_loop->_head;
+
+			portENTER_CRITICAL_ISR(&_loop->_sync._mux);
+			TaskHandle_t w = _loop->_accept_locked(node);
+			portEXIT_CRITICAL_ISR(&_loop->_sync._mux);
+
+			if (w == nullptr) [[likely]] {
+				return false;
+			}
+			BaseType_t higher_priority_woken = pdFALSE;
+			vTaskNotifyGiveIndexedFromISR(w, NotifyIndex, &higher_priority_woken);
+			return higher_priority_woken == pdTRUE;
+		}
+	};
 
 	basic_run_loop() noexcept = default;
 	basic_run_loop(const basic_run_loop&) = delete;
@@ -321,8 +386,8 @@ public:
 };
 
 template <UBaseType_t NotifyIndex, bool AllowIsr>
-inline auto basic_run_loop<NotifyIndex, AllowIsr>::scheduler_type::schedule() const noexcept -> schedule_task_type {
-	return schedule_task_type{_loop};
+inline auto basic_run_loop<NotifyIndex, AllowIsr>::scheduler_type::schedule() const noexcept -> schedule_task_type<no_action> {
+	return schedule_task_type<no_action>{_loop, no_action{}};
 }
 
 }
