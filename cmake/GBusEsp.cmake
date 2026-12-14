@@ -79,7 +79,7 @@ endfunction()
 
 # 汇总依赖 -> 初始化 ESP-IDF -> 自动链接 idf::* 与编译标志 -> 生成固件目标
 function(gbus_idf_finalize app_target)
-    cmake_parse_arguments(ARG "" "TARGET;SDKCONFIG;SDKCONFIG_DEFAULTS" "BUILD_ONLY_COMPONENTS" ${ARGN})
+    cmake_parse_arguments(ARG "" "TARGET;SDKCONFIG" "BUILD_ONLY_COMPONENTS;SDKCONFIG_DEFAULTS" ${ARGN})
 
     set(__gbus_visited "")
     set(__gbus_idf_targets "")

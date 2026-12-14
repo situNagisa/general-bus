@@ -99,11 +99,22 @@ class basic_run_loop {
 		}
 	};
 
-	template <class Receiver>
+	// 普通 schedule 的启动哨兵：Action == no_action 时 start 直接入队；
+	// 事件路径用真实动作替代它，先发布节点再触发外设
+	struct no_action {};
+
+	struct empty_pending {};
+
+	struct isr_pending {
+		task_type* _node = nullptr;
+	};
+
+	template <class Receiver, class Action = no_action>
 	struct operation_type : task_type {
 		using operation_state_concept = ::stdexec::operation_state_t;
 
 		basic_run_loop* _loop;
+		[[no_unique_address]] Action _action;
 		[[no_unique_address]] Receiver _rcvr;
 
 		static void _execute_impl(task_type* p) noexcept {
@@ -124,7 +135,7 @@ class basic_run_loop {
 		}
 
 		template <class Rcvr>
-		explicit operation_type(basic_run_loop* loop, Rcvr&& rcvr) noexcept(std::is_nothrow_constructible_v<Receiver, Rcvr>) : task_type{&_execute_impl}, _loop{loop}, _rcvr{static_cast<Rcvr&&>(rcvr)} {}
+		explicit operation_type(basic_run_loop* loop, Action const& action, Rcvr&& rcvr) noexcept(std::is_nothrow_copy_constructible_v<Action> && std::is_nothrow_constructible_v<Receiver, Rcvr>) : task_type{&_execute_impl}, _loop{loop}, _action{action}, _rcvr{static_cast<Rcvr&&>(rcvr)} {}
 
 		operation_type(const operation_type&) = delete;
 		operation_type& operator=(const operation_type&) = delete;
@@ -132,10 +143,18 @@ class basic_run_loop {
 		operation_type& operator=(operation_type&&) = delete;
 
 		void start() & noexcept {
-			_loop->_push_back(this);
+			if constexpr (std::same_as<Action, no_action>) {
+				_loop->_push_back(this);
+			} else {
+				// 动作先搬到栈上：发布后节点可能被 ISR 立即完成并销毁，之后不得再访问本对象
+				auto action = static_cast<Action&&>(_action);
+				_loop->_publish(this);
+				action();
+			}
 		}
 	};
 
+	template <class Action>
 	struct schedule_task_type;
 
 	struct scheduler_type {
@@ -143,7 +162,7 @@ class basic_run_loop {
 
 		basic_run_loop* _loop;
 
-		[[nodiscard]] auto schedule() const noexcept -> schedule_task_type;
+		[[nodiscard]] auto schedule() const noexcept -> schedule_task_type<no_action>;
 
 		[[nodiscard]] auto query(::stdexec::get_forward_progress_guarantee_t) const noexcept -> ::stdexec::forward_progress_guarantee {
 			return ::stdexec::forward_progress_guarantee::parallel;
@@ -157,10 +176,12 @@ class basic_run_loop {
 		friend bool operator==(const scheduler_type&, const scheduler_type&) noexcept = default;
 	};
 
+	template <class Action>
 	struct schedule_task_type {
 		using sender_concept = ::stdexec::sender_t;
 
 		basic_run_loop* _loop;
+		[[no_unique_address]] Action _action;
 
 		struct env_type {
 			basic_run_loop* _loop;
@@ -192,9 +213,9 @@ class basic_run_loop {
 		}
 
 		template <::stdexec::receiver Receiver>
-		auto connect(Receiver&& rcvr) const noexcept(std::is_nothrow_constructible_v<std::decay_t<Receiver>, Receiver>) -> operation_type<std::decay_t<Receiver>> {
+		auto connect(Receiver&& rcvr) const noexcept(std::is_nothrow_copy_constructible_v<Action> && std::is_nothrow_constructible_v<std::decay_t<Receiver>, Receiver>) -> operation_type<std::decay_t<Receiver>, Action> {
 			// C++17 强制拷贝消除：直接在调用方栈/父操作状态中原地构造不可移动的 operation_type
-			return operation_type<std::decay_t<Receiver>>{_loop, static_cast<Receiver&&>(rcvr)};
+			return operation_type<std::decay_t<Receiver>, Action>{_loop, _action, static_cast<Receiver&&>(rcvr)};
 		}
 	};
 

@@ -41,9 +41,14 @@ gbus_target_idf_components(${target} PRIVATE
     esp_driver_i2s
 )
 
+set(sdkconfig_defaults "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults")
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    list(APPEND sdkconfig_defaults "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.release.defaults")
+endif()
+
 gbus_idf_finalize(${target}
     TARGET ${IDF_TARGET}
     SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig"
-    SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults"
+    SDKCONFIG_DEFAULTS "${sdkconfig_defaults}"
 )
 gbus_idf_install_demo(${target} NAME "${GBUS_DEMO}")

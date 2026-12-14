@@ -5,7 +5,7 @@
       "name": "esp32s3",
       "hidden": true,
       "generator": "Ninja",
-      "toolchainFile": "$env{IDF_PATH}/tools/cmake/toolchain-esp32s3.cmake",
+      "toolchainFile": "$env{IDF_PATH}/tools/cmake/toolchain-clang-esp32s3.cmake",
       "binaryDir": "${sourceDir}/build/esp32s3",
       "cacheVariables": {
         "CMAKE_INSTALL_PREFIX": "${sourceDir}/install",

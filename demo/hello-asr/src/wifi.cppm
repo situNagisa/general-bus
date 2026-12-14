@@ -1,136 +1,200 @@
 module;
 
+#include <array>
+#include <bit>
 #include <cerrno>
+#include <concepts>
 #include <cstddef>
+#include <cstdint>
+#include <ranges>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 #include <stdexec/execution.hpp>
 #include <exec/create.hpp>
-#include <exec/repeat_until.hpp>
-#include <exec/sequence_senders.hpp>
-#include <exec/sequence/transform_each.hpp>
+#include <exec/sequence/ignore_all_values.hpp>
 #include <exec/sequence/iterate.hpp>
+#include <exec/sequence/transform_each.hpp>
 
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lwip/sockets.h"
 
-#include <nagisa/txrx/port.h>
+#include "trigger.h"
 
 export module asr.wifi;
 
-export struct lwip_socket_port
+export struct wifi_port
 {
-	int client;
-
-	constexpr auto send(::nagisa::txrx::range_t, ::std::span<char const> data) const noexcept
+	// 会话内唯一的 fd 所有者：会话结束（fire 之后）才关闭。
+	struct client_guard
 	{
-		return ::exec::create<::stdexec::set_value_t(ssize_t), ::stdexec::set_error_t(int)>([this, data](auto& context) noexcept{
-			auto result = ::send(client, data.data(), data.size(), 0);
-			if (result < 0)
-			{
-				::stdexec::set_error(::std::move(context.receiver), errno);
-				return;
-			}
-			::stdexec::set_value(::std::move(context.receiver), result);
-		});
-	}
-	constexpr auto send_retry(::nagisa::txrx::range_t, ::std::span<char const> data) const noexcept
-	{
-		return ::exec::create<::stdexec::set_value_t(), ::stdexec::set_error_t(int)>([this, data](auto& context) noexcept{
-			auto remaining = data;
-			while (!remaining.empty())
-			{
-				auto result = ::send(client, remaining.data(), remaining.size(), 0);
-				if (result < 0)
-				{
-					if (errno == EINTR)
-						continue;
-					::stdexec::set_error(::std::move(context.receiver), errno);
-					return;
-				}
-				remaining = remaining.subspan(static_cast<::std::size_t>(result));
-			}
-			::stdexec::set_value(::std::move(context.receiver));
-		});
-	}
+		int _socket;
 
-	constexpr auto _send_retry(::nagisa::txrx::range_t, ::std::span<char const> data) const noexcept
-	{
-		// 1. 外层 just(data) | let_value：把 remaining 存在外层 operation_state 中，生命周期覆盖整个循环
-		return ::stdexec::just(data)
-			| ::stdexec::let_value([this](::std::span<char const>& remaining) noexcept {
-				// 2. 内层 just() | let_value：每次 repeat 时重新求值，读取最新的 remaining
-				return ::stdexec::just()
-					| ::stdexec::let_value([this, &remaining]() noexcept { return send(::nagisa::txrx::range, remaining); })
-					| ::stdexec::then([&remaining](ssize_t sent) noexcept -> bool {
-						remaining = remaining.subspan(static_cast<::std::size_t>(sent));
-						return remaining.empty(); // true = 结束循环，false = 继续发
-					})
-					| ::stdexec::let_error([](int err) noexcept {
-						return ::exec::create<::stdexec::set_value_t(bool), ::stdexec::set_error_t(int)>(
-							[err](auto& context) noexcept {
-								if (err == EINTR)
-								{
-									// 转回值通道返回 false，让 repeat_until 用未推进的 remaining 重试
-									::stdexec::set_value(::std::move(context.receiver), false);
-									return;
-								}
-								// 其他错误原样透传给 repeat_until，立即终止循环并向外传播
-								::stdexec::set_error(::std::move(context.receiver), err);
-							});
-					})
-					| ::exec::repeat_until();
-			});
-	}
-};
+		explicit constexpr client_guard(int socket) noexcept : _socket{ socket } {}
 
-export struct server_t
-{
-	int socket;
+		constexpr client_guard(client_guard const&) = delete;
+		constexpr client_guard& operator=(client_guard const&) = delete;
 
-	struct client_gurad
-	{
-		int client;
-		constexpr client_gurad(int c) noexcept : client(c) {}
-		constexpr client_gurad(client_gurad const&) = delete;
-		constexpr client_gurad& operator=(client_gurad const&) = delete;
-		constexpr client_gurad(client_gurad&& other) noexcept : client{ ::std::exchange(other.client, -1) } {}
-		constexpr client_gurad& operator=(client_gurad&& other) noexcept
+		constexpr client_guard(client_guard&& other) noexcept : _socket{ ::std::exchange(other._socket, -1) } {}
+
+		constexpr client_guard& operator=(client_guard&& other) noexcept
 		{
 			if (this != &other)
 			{
-				if (client >= 0) ::close(client);
-				client = ::std::exchange(other.client, -1);
+				if (_socket >= 0) ::close(_socket);
+				_socket = ::std::exchange(other._socket, -1);
 			}
 			return *this;
 		}
-		constexpr ~client_gurad() noexcept { if (client >= 0) ::close(client); }
+
+		constexpr ~client_guard() noexcept
+		{
+			if (_socket >= 0) ::close(_socket);
+		}
 	};
 
-	constexpr auto accept() const noexcept
+	int _listen;
+	int _client = -1;
+	::asr::trigger<> _trigger{};
+
+	explicit wifi_port(int server_socket) noexcept : _listen{ server_socket } {}
+
+	// 只在 server 任务访问活动 fd，无锁。
+	bool ready() const noexcept
 	{
-		return ::exec::iterate(::std::views::iota(0u))
-			| ::exec::transform_each(::stdexec::let_value([this](::std::size_t) noexcept
+		return _client >= 0;
+	}
+
+	static auto _write_all(int connection, ::std::span<::iovec> vectors) noexcept -> int
+	{
+		while (!vectors.empty())
+		{
+			::msghdr message{};
+			message.msg_iov = vectors.data();
+			message.msg_iovlen = static_cast<int>(vectors.size());
+			auto result = ::sendmsg(connection, &message, 0);
+			if (result < 0)
 			{
-				return ::exec::create<::stdexec::set_value_t(client_gurad), ::stdexec::set_error_t(int)>([this](auto& context) noexcept{
-					auto client = ::accept(socket, nullptr, nullptr);
-					if (client < 0)
+				if (errno == EINTR) continue;
+				return errno;
+			}
+			if (result == 0) return ECONNRESET;
+			auto written = static_cast<::std::size_t>(result);
+			while (!vectors.empty() && written >= vectors.front().iov_len)
+			{
+				written -= vectors.front().iov_len;
+				vectors = vectors.subspan(1);
+			}
+			if (!vectors.empty())
+			{
+				auto& front = vectors.front();
+				front.iov_base = static_cast<::std::byte*>(front.iov_base) + written;
+				front.iov_len -= written;
+			}
+		}
+		return 0;
+	}
+
+	// accept、SO_SNDTIMEO、ASR1 头都在 accept 任务完成；失败由 guard 关闭 fd。
+	auto _accept() const noexcept
+	{
+		return ::exec::create<::stdexec::set_value_t(client_guard), ::stdexec::set_error_t(int)>(
+			[this](auto& context) noexcept
+			{
+				constexpr auto header = ::std::array<::std::uint8_t, 12>{
+					'A', 'S', 'R', '1', 0x80, 0x3e, 0, 0, 1, 0, 16, 0,
+				};
+				auto accepted = ::accept(_listen, nullptr, nullptr);
+				if (accepted < 0)
+				{
+					::stdexec::set_error(::std::move(context.receiver), errno);
+					return;
+				}
+				auto client = client_guard{ accepted };
+				timeval timeout{ 2, 0 };
+				if (::setsockopt(accepted, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
+				{
+					::stdexec::set_error(::std::move(context.receiver), errno);
+					return;
+				}
+				::iovec vector[]{ ::iovec{ const_cast<::std::uint8_t*>(header.data()), header.size() } };
+				if (auto error = _write_all(accepted, vector); error != 0)
+				{
+					::stdexec::set_error(::std::move(context.receiver), error);
+					return;
+				}
+				::stdexec::set_value(::std::move(context.receiver), ::std::move(client));
+			});
+	}
+
+	// 帧：index(4B LE) + count(2B LE) + pcm，无 padding；只在 server 任务启动。
+	auto send(::std::uint32_t index, ::std::span<::std::byte const> pcm) noexcept
+	{
+		return ::exec::create<::stdexec::set_value_t(), ::stdexec::set_error_t(int)>(
+			[this, index, pcm](auto& context) noexcept
+			{
+				auto connection = _client;
+				if (connection < 0)
+				{
+					::stdexec::set_error(::std::move(context.receiver), ENOTCONN);
+					return;
+				}
+				auto index_le = index;
+				auto count_le = static_cast<::std::uint16_t>(pcm.size() / 2);
+				if constexpr (::std::endian::native != ::std::endian::little)
+				{
+					index_le = ::std::byteswap(index_le);
+					count_le = ::std::byteswap(count_le);
+				}
+				::iovec vectors[]{
+					::iovec{ &index_le, sizeof(index_le) },
+					::iovec{ &count_le, sizeof(count_le) },
+					::iovec{ const_cast<::std::byte*>(pcm.data()), pcm.size() },
+				};
+				if (auto error = _write_all(connection, vectors); error != 0)
+				{
+					_client = -1;
+					_trigger.fire();
+					::stdexec::set_error(::std::move(context.receiver), error);
+					return;
+				}
+				::stdexec::set_value(::std::move(context.receiver));
+			});
+	}
+
+	template <class AcceptScheduler, class ServerScheduler>
+	auto serve(AcceptScheduler accept_scheduler, ServerScheduler server_scheduler) noexcept
+	{
+		return ::stdexec::starts_on(accept_scheduler,
+			::exec::iterate(::std::views::iota(0u))
+			| ::exec::transform_each(::stdexec::let_value([this, accept_scheduler, server_scheduler](unsigned) noexcept
+			{
+				return _accept()
+					| ::stdexec::let_value([this, accept_scheduler, server_scheduler](client_guard& client) noexcept
 					{
-						::stdexec::set_error(::std::move(context.receiver), errno);
-						return;
-					}
-					timeval timeout{2, 0};
-					if (::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
+						// incite 先挂 waiter 再发布 fd；send 失败 fire 时一定已有接收者。
+						auto socket = client._socket;
+						return ::stdexec::starts_on(server_scheduler, _trigger.incite([this, socket]() noexcept { _client = socket; }))
+							| ::stdexec::continues_on(accept_scheduler);
+					})
+					| ::stdexec::upon_error([](auto&& error) noexcept
 					{
-						::close(client);
-						::stdexec::set_error(::std::move(context.receiver), errno);
-						return;
-					}
-					::stdexec::set_value(::std::move(context.receiver), client_gurad{ client });
-				});
-			}));
+						if constexpr (::std::same_as<::std::remove_cvref_t<decltype(error)>, int>)
+						{
+							ESP_LOGW("hello-asr", "accept failed: %d", error);
+						}
+						else
+						{
+							ESP_LOGE("hello-asr", "workflow exception");
+						}
+						vTaskDelay(pdMS_TO_TICKS(1000));
+					});
+			}))
+			| ::exec::ignore_all_values());
 	}
 };
 
 module : private;
-

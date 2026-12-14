@@ -1,102 +1,112 @@
 module;
 
 #include <cstdint>
-#include <vector>
 #include <ranges>
 #include <cstddef>
 #include <span>
-#include <cassert>
-#include <utility>
 #include <bit>
 #include <array>
 #include <algorithm>
 #include <cstring>
 #include <memory>
-#include <iterator>
-#include <type_traits>
+#include <utility>
 
 #include <stdexec/execution.hpp>
-#include <exec/create.hpp>
 #include <exec/sequence_senders.hpp>
 #include <exec/sequence/transform_each.hpp>
 #include <exec/sequence/iterate.hpp>
-#include <exec/sequence/ignore_all_values.hpp>
 
-#include "driver/gpio.h"
 #include "driver/i2s_std.h"
+#include "esp_attr.h"
 #include "esp_check.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 
 #include <esp/run_loop.h>
 
 export module asr.inmp441;
 
-bool IRAM_ATTR on_recv_cb(i2s_chan_handle_t /*handle*/, i2s_event_data_t* event, void* user_ctx);
-
-export struct i2s
+namespace inmp441_detail
 {
-	::i2s_chan_handle_t _rx_chan = nullptr;
-	::std::size_t _size = 0;
-	::TaskHandle_t _task = nullptr;
+struct handoff
+{
+	::gbus::esp::isr_run_loop<0>::event _event;
+	// ISR 中不能用 array/span，故提前存好裸指针与长度供 memcpy 使用
+	::std::byte* const _target;
+	::std::size_t const _bytes;
+	::std::uint32_t _next_index = 0;
+	::std::uint32_t _delivered_index = 0;
 
-	explicit i2s(::i2s_chan_handle_t handle)
+	explicit handoff(::gbus::esp::isr_run_loop<0>::scheduler scheduler, ::std::span<::std::byte> target) noexcept
+		: _event{ scheduler }
+		, _target{ target.data() }
+		, _bytes{ target.size() }
+	{
+	}
+
+	static bool _on_recv(::i2s_chan_handle_t handle, ::i2s_event_data_t* event, void* user_ctx) noexcept;
+};
+}
+
+export template<::std::size_t Samples>
+struct i2s
+{
+	struct block
+	{
+		::std::uint32_t index;
+		::std::span<::std::byte const> data;
+	};
+
+	::i2s_chan_handle_t _rx_chan;
+	::std::array<::std::byte, Samples * sizeof(::std::uint32_t)> _buffer{};
+	::inmp441_detail::handoff _handoff;
+	bool _enabled = false;
+
+	i2s(::i2s_chan_handle_t handle, ::gbus::esp::isr_run_loop<0>::scheduler scheduler) noexcept
 		: _rx_chan{ handle }
+		, _handoff{ scheduler, _buffer }
 	{
 		::i2s_event_callbacks_t cbs{
-			.on_recv = &::on_recv_cb,
+			.on_recv = &::inmp441_detail::handoff::_on_recv,
 		};
-		auto result = ::i2s_channel_register_event_callback(_rx_chan, &cbs, this);
-		ESP_ERROR_CHECK(result);
+		ESP_ERROR_CHECK(::i2s_channel_register_event_callback(_rx_chan, &cbs, &_handoff));
 	}
 
-	[[nodiscard]] auto start_receive(::TaskHandle_t task) noexcept
+	i2s(i2s const&) = delete;
+	i2s& operator=(i2s const&) = delete;
+	i2s(i2s&&) = delete;
+	i2s& operator=(i2s&&) = delete;
+
+	~i2s() noexcept
 	{
-		struct guard
+		if (_enabled)
 		{
-			::i2s_chan_handle_t rx_chan;
-
-			constexpr explicit guard(::i2s_chan_handle_t rx_chan) noexcept : rx_chan{ rx_chan } {}
-			constexpr guard(guard const&) = delete;
-			constexpr guard& operator=(guard const&) = delete;
-			constexpr guard(guard&& other) noexcept : rx_chan{ ::std::exchange(other.rx_chan, nullptr) } {}
-			guard& operator=(guard&& other) noexcept
-			{
-				if (this != &other)
-				{
-					_release();
-					rx_chan = ::std::exchange(other.rx_chan, nullptr);
-				}
-				return *this;
-			}
-			~guard() noexcept{ _release(); }
-
-			void _release() noexcept
-			{
-				if (rx_chan)
-				{
-					ESP_ERROR_CHECK(::i2s_channel_disable(rx_chan));
-					rx_chan = nullptr;
-				}
-			}
-		};
-		_task = task;
-		auto result = ::i2s_channel_enable(_rx_chan);
-		ESP_ERROR_CHECK(result);
-		return guard{ _rx_chan };
+			ESP_ERROR_CHECK(::i2s_channel_disable(_rx_chan));
+		}
+		::i2s_event_callbacks_t cbs{};
+		ESP_ERROR_CHECK(::i2s_channel_register_event_callback(_rx_chan, &cbs, nullptr));
 	}
 
-	constexpr auto receive_sequence() noexcept
+	[[nodiscard]] auto receive_sequence() noexcept
 	{
 		return ::exec::iterate(::std::views::iota(0u))
-			| ::exec::transform_each(::stdexec::then([this](::std::size_t index) noexcept{
-				static_assert(sizeof(::std::uintptr_t) == sizeof(::std::uint32_t));
-				assert(xTaskGetCurrentTaskHandle() == _task);
-				::std::uint32_t buf_addr = 0;
-				xTaskNotifyWait(0, 0xFFFFFFFF, &buf_addr, portMAX_DELAY);
-				return ::std::span{ reinterpret_cast<::std::byte const*>(buf_addr), _size };
+			| ::exec::transform_each(::stdexec::let_value([this](auto&&) noexcept
+			{
+				return _handoff._event.incite([this]() noexcept { _enable(); })
+					| ::stdexec::then([this]() noexcept
+					{
+						return block{ .index = _handoff._delivered_index, .data = _buffer };
+					});
 			}))
 		;
+	}
+
+	void _enable() noexcept
+	{
+		if (_enabled)
+		{
+			return;
+		}
+		_enabled = true;
+		ESP_ERROR_CHECK(::i2s_channel_enable(_rx_chan));
 	}
 };
 
@@ -147,17 +157,23 @@ export namespace inmp441
 
 module : private;
 
-bool on_recv_cb(i2s_chan_handle_t /*handle*/, i2s_event_data_t* event, void* user_ctx)
+FORCE_IRAM_ATTR bool inmp441_detail::handoff::_on_recv(::i2s_chan_handle_t /*handle*/, ::i2s_event_data_t* event, void* user_ctx) noexcept
 {
-	auto& self = *static_cast<i2s*>(user_ctx);
-	self._size = event->size;
-
-	BaseType_t high_task_awoken = pdFALSE;
-	// ESP-IDF v5.3+ 为一级指针 event->dma_buf；v5.0~v5.2 改为 *(void**)event->data
-	xTaskNotifyFromISR(
-		self._task,
-		reinterpret_cast<std::uint32_t>(event->dma_buf),
-		eSetValueWithOverwrite,
-		&high_task_awoken);
-	return high_task_awoken == pdTRUE;
+	auto const self = static_cast<::inmp441_detail::handoff*>(user_ctx);
+	auto const index = self->_next_index;
+	self->_next_index += static_cast<::std::uint32_t>(event->size / sizeof(::std::uint32_t));
+	// 仅完整块交付，长度不符时跳过，避免跨界或残留音频进入下游
+	if (event->size != self->_bytes)
+	{
+		return false;
+	}
+	auto node = self->_event.claim_from_isr();
+	if (!node)
+	{
+		return false;
+	}
+	// 唯一一次固定上界拷贝；提交后不再触碰节点与共享缓冲
+	::std::memcpy(self->_target, event->dma_buf, self->_bytes);
+	self->_delivered_index = index;
+	return self->_event.submit_from_isr(node);
 }

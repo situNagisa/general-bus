@@ -1,24 +1,100 @@
 module;
 
-#include <cstdint>
 #include <algorithm>
-#include "driver/i2s_std.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include <atomic>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <ranges>
+#include <span>
+#include <utility>
+
+#include <stdexec/execution.hpp>
+#include <exec/create.hpp>
+#include <exec/sequence_senders.hpp>
+#include <exec/sequence/iterate.hpp>
+#include <exec/sequence/transform_each.hpp>
+#include <exec/sequence/ignore_all_values.hpp>
+
+#include "esp_err.h"
 #include "esp_log.h"
-#include "nvs_flash.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
+#include "host/ble_att.h"
+#include "host/ble_gap.h"
+#include "host/ble_gatt.h"
+#include "host/ble_hs_mbuf.h"
+#include "os/os_mbuf.h"
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 
+#include "trigger.h"
+
 export module asr_bt;
 
-namespace {
+export struct bt_port
+{
+	// Low 16 bits: subscribed connection handle, or BLE_HS_CONN_HANDLE_NONE.
+	// High 16 bits: generation, bumped whenever that snapshot changes.
+	::std::atomic<::std::uint32_t> _link{ static_cast<::std::uint32_t>(BLE_HS_CONN_HANDLE_NONE) };
+	::asr::trigger<::ble_gap_event const*> _gap{};
+	::std::uint16_t _value_handle = 0;
+	::std::uint16_t _connection = BLE_HS_CONN_HANDLE_NONE;
+	::std::uint16_t _generation = 0;
+
+	// Borrowed pointers only; the item is consumed synchronously inside fire().
+	auto _gap_events() noexcept
+	{
+		return ::exec::iterate(::std::views::iota(0u))
+			| ::exec::transform_each(::stdexec::let_value([this](unsigned) noexcept {
+				return _gap.incite([this]() noexcept { _start(); });
+			}));
+	}
+
+	[[nodiscard]] auto serve() noexcept
+	{
+		return _gap_events()
+			| ::exec::transform_each(::stdexec::then([this](::ble_gap_event const* event) noexcept {
+				_handle(*event);
+			}))
+			| ::exec::ignore_all_values();
+	}
+
+	[[nodiscard]] auto ready() const noexcept -> bool;
+
+	[[nodiscard]] auto send(::std::uint32_t index, ::std::span<::std::byte const> pcm) const noexcept
+	{
+		return ::exec::create<::stdexec::set_value_t(), ::stdexec::set_error_t(int)>(
+			[this, index, pcm](auto& context) noexcept {
+				auto const result = _submit(index, pcm);
+				if (result != 0) {
+					::stdexec::set_error(::std::move(context.receiver), result);
+					return;
+				}
+				::stdexec::set_value(::std::move(context.receiver));
+			});
+	}
+
+	inline static bt_port* _sync_owner = nullptr;
+
+	void _start() noexcept;
+	void _handle(ble_gap_event const& event) noexcept;
+	void _publish(bool subscribed) noexcept;
+	void _advertise() noexcept;
+	int _submit(::std::uint32_t index, ::std::span<::std::byte const> pcm) const noexcept;
+	static int _on_gap(ble_gap_event* event, void* arg) noexcept;
+	static void _sync() noexcept;
+	static void _host_task(void*) noexcept;
+};
+
+module : private;
+
+namespace
+{
 constexpr auto tag = "hello-asr";
 constexpr auto name = "gbus-hello-asr";
 const ble_uuid128_t service_uuid = BLE_UUID128_INIT(
@@ -27,101 +103,110 @@ const ble_uuid128_t service_uuid = BLE_UUID128_INIT(
 const ble_uuid128_t audio_uuid = BLE_UUID128_INIT(
 	0x02, 0x00, 0x00, 0x00, 0x42, 0x75, 0x73, 0x9a,
 	0x88, 0x4c, 0xc1, 0x48, 0x03, 0x00, 0x75, 0x67);
-std::uint8_t own_address_type;
-std::uint16_t value_handle;
-std::uint16_t connection = BLE_HS_CONN_HANDLE_NONE;
-bool subscribed;
-portMUX_TYPE audio_lock = portMUX_INITIALIZER_UNLOCKED;
-std::uint8_t pending[244];
-int pending_size;
-std::uint16_t payload_limit = 244;
-ble_npl_event audio_event;
-
-void deliver(ble_npl_event*)
-{
-	std::uint8_t packet[244];
-	portENTER_CRITICAL(&audio_lock);
-	const int size = pending_size;
-	std::memcpy(packet, pending, size);
-	pending_size = 0;
-	portEXIT_CRITICAL(&audio_lock);
-	if (!subscribed || size == 0 || size > ble_att_mtu(connection) - 3) {
-		return;
-	}
-	auto* buffer = ble_hs_mbuf_from_flat(packet, size);
-	if (buffer) {
-		// NimBLE owns buffer regardless of the notification result.
-		ble_gatts_notify_custom(connection, value_handle, buffer);
-	}
-}
+::std::uint8_t own_address_type;
+ble_gatt_chr_def characteristics[2]{};
+ble_gatt_svc_def services[2]{};
 
 void check(int result)
 {
 	if (result != 0) {
 		ESP_LOGE(tag, "NimBLE error: %d", result);
-		std::abort();
+		::std::abort();
 	}
 }
 
-int access(std::uint16_t, std::uint16_t, ble_gatt_access_ctxt*, void*)
+int access(::std::uint16_t, ::std::uint16_t, ble_gatt_access_ctxt*, void*)
 {
 	return BLE_ATT_ERR_READ_NOT_PERMITTED;
 }
+}
 
-ble_gatt_chr_def characteristics[2]{};
-ble_gatt_svc_def services[2]{};
-void advertise();
-
-int gap_event(ble_gap_event* event, void*)
+auto bt_port::ready() const noexcept -> bool
 {
-	switch (event->type) {
+	return static_cast<::std::uint16_t>(_link.load(::std::memory_order_acquire))
+		!= BLE_HS_CONN_HANDLE_NONE;
+}
+
+void bt_port::_start() noexcept
+{
+	if (_sync_owner != nullptr) {
+		return;
+	}
+	_sync_owner = this;
+	ESP_ERROR_CHECK(nimble_port_init());
+	ble_svc_gap_init();
+	ble_svc_gatt_init();
+	check(ble_svc_gap_device_name_set(name));
+	characteristics[0].uuid = &audio_uuid.u;
+	characteristics[0].access_cb = access;
+	characteristics[0].flags = BLE_GATT_CHR_F_NOTIFY;
+	characteristics[0].val_handle = &_value_handle;
+	services[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
+	services[0].uuid = &service_uuid.u;
+	services[0].characteristics = characteristics;
+	check(ble_gatts_count_cfg(services));
+	check(ble_gatts_add_svcs(services));
+	ble_hs_cfg.sync_cb = &bt_port::_sync;
+	nimble_port_freertos_init(&bt_port::_host_task);
+}
+
+void bt_port::_handle(ble_gap_event const& event) noexcept
+{
+	switch (event.type)
+	{
 	case BLE_GAP_EVENT_CONNECT:
-		if (event->connect.status != 0) {
-			advertise();
-		} else {
-			subscribed = false;
-			connection = event->connect.conn_handle;
+		if (event.connect.status != 0) {
+			_connection = BLE_HS_CONN_HANDLE_NONE;
+			_publish(false);
+			_advertise();
+			break;
+		}
+		_connection = event.connect.conn_handle;
+		_publish(false);
+		{
 			ble_gap_upd_params params{};
 			params.itvl_min = 12;
 			params.itvl_max = 24;
 			params.supervision_timeout = 400;
-			ble_gap_update_params(connection, &params);
-			ESP_LOGI(tag, "Computer connected");
+			ble_gap_update_params(_connection, &params);
 		}
+		ESP_LOGI(tag, "Computer connected");
 		break;
 	case BLE_GAP_EVENT_DISCONNECT:
-		subscribed = false;
-		connection = BLE_HS_CONN_HANDLE_NONE;
-		portENTER_CRITICAL(&audio_lock);
-		payload_limit = 244;
-		portEXIT_CRITICAL(&audio_lock);
+		_connection = BLE_HS_CONN_HANDLE_NONE;
+		_publish(false);
 		ESP_LOGI(tag, "Computer disconnected");
-		advertise();
+		_advertise();
 		break;
 	case BLE_GAP_EVENT_MTU:
-		portENTER_CRITICAL(&audio_lock);
-		payload_limit = std::min<int>(244, event->mtu.value - 3);
-		portEXIT_CRITICAL(&audio_lock);
-		ESP_LOGI(tag, "ATT MTU: %u", event->mtu.value);
+		ESP_LOGI(tag, "ATT MTU: %u", static_cast<unsigned>(event.mtu.value));
 		break;
 	case BLE_GAP_EVENT_SUBSCRIBE:
-		if (event->subscribe.attr_handle == value_handle) {
-			subscribed = event->subscribe.cur_notify;
-			portENTER_CRITICAL(&audio_lock);
-			payload_limit = subscribed ? std::min<int>(244, ble_att_mtu(connection) - 3) : 244;
-			portEXIT_CRITICAL(&audio_lock);
+		if (event.subscribe.conn_handle != _connection
+			|| event.subscribe.attr_handle != _value_handle) {
+			break;
 		}
+		_publish(event.subscribe.cur_notify != 0);
 		break;
 	case BLE_GAP_EVENT_ADV_COMPLETE:
-		advertise();
+		_advertise();
 		break;
 	default:
 		break;
 	}
-	return 0;
 }
 
-void advertise()
+void bt_port::_publish(bool subscribed) noexcept
+{
+	++_generation;
+	auto const handle = subscribed
+		? _connection
+		: static_cast<::std::uint16_t>(BLE_HS_CONN_HANDLE_NONE);
+	_link.store((static_cast<::std::uint32_t>(_generation) << 16) | handle,
+				::std::memory_order_release);
+}
+
+void bt_port::_advertise() noexcept
 {
 	ble_hs_adv_fields fields{};
 	fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
@@ -130,69 +215,82 @@ void advertise()
 	fields.uuids128_is_complete = 1;
 	check(ble_gap_adv_set_fields(&fields));
 	ble_hs_adv_fields response{};
-	response.name = reinterpret_cast<const std::uint8_t*>(name);
-	response.name_len = std::strlen(name);
+	response.name = reinterpret_cast<const ::std::uint8_t*>(name);
+	response.name_len = ::std::strlen(name);
 	response.name_is_complete = 1;
 	check(ble_gap_adv_rsp_set_fields(&response));
 	ble_gap_adv_params params{};
 	params.conn_mode = BLE_GAP_CONN_MODE_UND;
 	params.disc_mode = BLE_GAP_DISC_MODE_GEN;
 	check(ble_gap_adv_start(own_address_type, nullptr, BLE_HS_FOREVER,
-							&params, gap_event, nullptr));
+							&params, &bt_port::_on_gap, this));
 	ESP_LOGI(tag, "Advertising as %s", name);
 }
 
-void sync()
+int bt_port::_submit(::std::uint32_t index, ::std::span<::std::byte const> pcm) const noexcept
+{
+	auto const state = _link.load(::std::memory_order_acquire);
+	auto const connection = static_cast<::std::uint16_t>(state);
+	if (connection == BLE_HS_CONN_HANDLE_NONE) {
+		return BLE_HS_ENOTCONN;
+	}
+	if ((pcm.size() & 1u) != 0) {
+		return BLE_HS_EINVAL;
+	}
+	while (!pcm.empty()) {
+		auto const mtu = ::ble_att_mtu(connection);
+		if (mtu < 9) {
+			return BLE_HS_ENOTCONN;
+		}
+		auto const room = (static_cast<::std::size_t>(mtu) - 3 - 4) & ~::std::size_t{ 1 };
+		auto const chunk = ::std::min(room, pcm.size());
+		auto little_index = index;
+		if constexpr (::std::endian::native != ::std::endian::little) {
+			little_index = ::std::byteswap(little_index);
+		}
+		auto* buffer = ::ble_hs_mbuf_from_flat(&little_index,
+			static_cast<::std::uint16_t>(sizeof little_index));
+		if (buffer == nullptr) {
+			return BLE_HS_ENOMEM;
+		}
+		if (::os_mbuf_append(buffer, pcm.data(), static_cast<::std::uint16_t>(chunk)) != 0) {
+			::os_mbuf_free_chain(buffer);
+			return BLE_HS_ENOMEM;
+		}
+		// Do not steer the rest of the frame at a handle from an older snapshot.
+		if (_link.load(::std::memory_order_acquire) != state) {
+			::os_mbuf_free_chain(buffer);
+			return BLE_HS_ENOTCONN;
+		}
+		// NimBLE consumes buffer regardless of the result; ownership stops here.
+		auto const result = ::ble_gatts_notify_custom(connection, _value_handle, buffer);
+		if (result != 0) {
+			return result;
+		}
+		pcm = pcm.subspan(chunk);
+		index += static_cast<::std::uint32_t>(chunk / 2);
+	}
+	return 0;
+}
+
+int bt_port::_on_gap(ble_gap_event* event, void* arg) noexcept
+{
+	auto& self = *static_cast<bt_port*>(arg);
+	if (event->type != BLE_GAP_EVENT_NOTIFY_TX) {
+		self._gap.fire(event);
+	}
+	return 0;
+}
+
+void bt_port::_sync() noexcept
 {
 	check(ble_hs_util_ensure_addr(0));
 	check(ble_hs_id_infer_auto(0, &own_address_type));
-	advertise();
+	_sync_owner->_advertise();
 }
 
-void host_task(void*)
+void bt_port::_host_task(void*) noexcept
 {
 	nimble_port_run();
 	nimble_port_freertos_deinit();
 }
-}
-
-export void start_bt()
-{
-	ESP_ERROR_CHECK(nimble_port_init());
-	ble_npl_event_init(&audio_event, deliver, nullptr);
-	ble_svc_gap_init();
-	ble_svc_gatt_init();
-	check(ble_svc_gap_device_name_set(name));
-	characteristics[0].uuid = &audio_uuid.u;
-	characteristics[0].access_cb = access;
-	characteristics[0].flags = BLE_GATT_CHR_F_NOTIFY;
-	characteristics[0].val_handle = &value_handle;
-	services[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
-	services[0].uuid = &service_uuid.u;
-	services[0].characteristics = characteristics;
-	check(ble_gatts_count_cfg(services));
-	check(ble_gatts_add_svcs(services));
-	ble_hs_cfg.sync_cb = sync;
-	nimble_port_freertos_init(host_task);
-}
-
-export void publish_audio(std::uint32_t index, const std::uint8_t* pcm, int samples)
-{
-	portENTER_CRITICAL(&audio_lock);
-	const int count = std::min(samples, (payload_limit - 4) / 2);
-	for (int i = 0; i < 4; ++i) pending[i] = static_cast<std::uint8_t>(index >> (8 * i));
-	std::memcpy(pending + 4, pcm, count * 2);
-	pending_size = 4 + count * 2;
-	portEXIT_CRITICAL(&audio_lock);
-	ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &audio_event);
-}
-
-export int audio_samples_per_block()
-{
-	portENTER_CRITICAL(&audio_lock);
-	const int samples = (payload_limit - 4) / 2;
-	portEXIT_CRITICAL(&audio_lock);
-	return samples;
-}
-
-module : private;
