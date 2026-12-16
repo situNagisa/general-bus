@@ -1,4 +1,15 @@
 cmake_minimum_required(VERSION 4.0)
+
+# esp-clang ships no clang-scan-deps, which CMake needs to scan C++ modules.
+if(NOT CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS)
+    if(WIN32)
+        set(_gbus_scan_deps "${CMAKE_CURRENT_LIST_DIR}/cmake/bin/esp-clang-scan-deps.cmd")
+    else()
+        set(_gbus_scan_deps "${CMAKE_CURRENT_LIST_DIR}/cmake/bin/esp-clang-scan-deps")
+    endif()
+    set(CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS "${_gbus_scan_deps}" CACHE FILEPATH "clang-scan-deps used to scan C++ modules" FORCE)
+endif()
+
 project(gbus VERSION 0.1.0 LANGUAGES NONE)
 
 enable_language(C CXX ASM)

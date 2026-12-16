@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Stand-in for clang-scan-deps, which esp-clang does not ship.
+
+CMake calls `<this> -format=p1689 -- <compile command>` and reads the p1689
+result from stdout. The compile command is rerun with -E, and the module
+directives are read from the preprocessed source.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+directive = re.compile(r"^\s*(?:(export)\s+)?(module|import)\b\s*(.*?);")
+module_name = re.compile(r"[\w.]+(?::[\w.]+)?")
+
+
+def main(argv):
+	command = argv[argv.index("--") + 1:]
+	source = command[command.index("-c") - 1]
+	output = command[command.index("-o") + 1]
+	dropped = {command.index("-c"), command.index("-o"), command.index("-o") + 1}
+	scan = [arg for index, arg in enumerate(command) if index not in dropped]
+	preprocessed = subprocess.run(scan + ["-E"], stdout=subprocess.PIPE)
+	if preprocessed.returncode != 0:
+		return preprocessed.returncode
+
+	provides = None
+	requires = []
+	for line in preprocessed.stdout.decode(errors="replace").splitlines():
+		match = directive.match(line)
+		if not match:
+			continue
+		exported, keyword, name = match.groups()
+		name = re.sub(r"\s+", "", name)
+		if not module_name.fullmatch(name):
+			continue
+		if keyword == "module":
+			provides = {"is-interface": exported is not None, "logical-name": name, "source-path": os.path.abspath(source)}
+		else:
+			requires.append(name)
+
+	rule = {"primary-output": output}
+	if provides:
+		rule["provides"] = [provides]
+	if requires:
+		rule["requires"] = [{"logical-name": name} for name in dict.fromkeys(requires)]
+	json.dump({"revision": 0, "rules": [rule], "version": 1}, sys.stdout, indent=2, sort_keys=True)
+	sys.stdout.write("\n")
+	return 0
+
+
+sys.exit(main(sys.argv[1:]))
