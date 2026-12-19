@@ -34,15 +34,9 @@ python -m venv .venv-asr
 .venv-asr/Scripts/python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-small', local_dir='models/faster-whisper-small')"
 ```
 
-## 蓝牙配对（首次配网）
-
-1. 打开串口监视器（115200 波特率）。也可在 ESP-IDF 环境中运行 `python -m esp_idf_monitor -p COM4 build/hello-asr/hello_asr.elf`。
-2. 在 Windows「设置 → 蓝牙和设备 → 添加设备 → 蓝牙」中选择 `gbus-hello-asr`。
-3. 在 Windows 输入串口本次显示的 `Bluetooth pairing PIN:` 后的六位数字，保留前导零。看到 `Pairing complete: status=0` 即配对成功。使用 IDF Monitor 时按 `Ctrl+]` 退出。
-
-`--provision` 使用已配对的设备，不代替首次配对。热点信息仅保存在开发板 RAM 中，重启后需重新配网，通常不必重新配对。
-
 ## 启动转写
+
+首次使用时通过 USB 连接开发板，关闭占用串口的监视器并打开电脑蓝牙。`--provision` 会自动检测 ESP32-S3 原生 USB 串口，读取本次六位 PIN 并交给 Windows 完成配对，无需手动输入。已认证配对的设备会跳过串口步骤，之后可单独供电。开发板重启后需重新配网，通常不必重新配对。
 
 在 Windows「设置 → 网络和 Internet → 移动热点」中选择 **2.4 GHz** 并打开热点，然后运行：
 
@@ -52,6 +46,7 @@ python -m venv .venv-asr
 
 脚本通过 Windows API 获取当前热点名称和密码，经认证加密的 BLE 连接下发给开发板，再读回分配的 IP 并连接 TCP 端口 `3333`。看到 `Audio transport: Wi-Fi` 后对着麦克风说话。默认使用 CPU int8，每 3 秒分段识别中文，按 `Ctrl+C` 停止。
 
+- **指定设备**：自动检测不到串口时追加 `--pair-port COM4`。多块板同时在线时再用 `--address <蓝牙地址>` 指定同一块板。也可先在 Windows 蓝牙设置中手动配对 `gbus-hello-asr`，输入串口（115200）本次显示的 `Bluetooth pairing PIN`。
 - **手动配网**：将 `--provision` 换为 `--provision manual`，按提示输入热点名称和密码。适用于其他 2.4 GHz 热点或路由器，电脑需能访问开发板。
 - **直接重连**：开发板未重启且仍在线时，将 `--provision` 换为 `--host <开发板 IP>`，地址取自上次的 `STA connected:` 输出。
 - **NVIDIA GPU**：先运行 `.venv-asr/Scripts/python -m pip install -r demo/hello-asr/requirements-cuda.txt`，再在转写命令末尾追加 `--device cuda --compute-type float16`。

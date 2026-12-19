@@ -110,24 +110,78 @@ def windows_hotspot():
     return config.ssid, config.passphrase
 
 
+def pairing_port():
+    from serial.tools.list_ports import comports
+
+    ports = [p.device for p in comports() if (p.vid, p.pid) == (0x303A, 0x1001)]
+    if len(ports) != 1:
+        raise ConnectionError("Connect one ESP32-S3 via USB or specify --pair-port COMx")
+    return ports[0]
+
+
+async def pair_over_usb(pairing, port_name, level):
+    import re
+    import time
+    import serial
+    from winrt.windows.devices.enumeration import DevicePairingKinds, DevicePairingResultStatus
+
+    custom = pairing.custom
+    kind = DevicePairingKinds.PROVIDE_PIN
+    with serial.Serial(port_name, 115200, timeout=0.25) as port:
+        port.reset_input_buffer()
+
+        def requested(sender, event):
+            if event.pairing_kind != kind:
+                return
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                line = port.readline(512)
+                match = re.search(rb"hello-asr: Bluetooth pairing PIN: ([0-9]{6})\b", line)
+                if match:
+                    event.accept(match[1].decode("ascii"))
+                    return
+                if b"Pairing input rejected" in line:
+                    break
+
+        token = custom.add_pairing_requested(requested)
+        try:
+            print(f"Pairing over {port_name}...", flush=True)
+            result = await custom.pair_async(kind, level)
+            if result.status not in (DevicePairingResultStatus.PAIRED, DevicePairingResultStatus.ALREADY_PAIRED):
+                raise ConnectionError(f"Bluetooth pairing failed: {result.status.name}. Check the USB port and retry.")
+        finally:
+            custom.remove_pairing_requested(token)
+
+
+async def ensure_windows_pairing(device, port_name):
+    from winrt.windows.devices.bluetooth import BluetoothLEDevice
+    from winrt.windows.devices.enumeration import DevicePairingProtectionLevel
+
+    address = int(device.address.replace(":", ""), 16)
+    level = DevicePairingProtectionLevel.ENCRYPTION_AND_AUTHENTICATION
+    # WinRT can report NONE on the pairing result. Reopen to verify the stored bond.
+    for attempt in range(2):
+        peer = await BluetoothLEDevice.from_bluetooth_address_async(address)
+        if peer is None:
+            raise ConnectionError("Cannot access Bluetooth device")
+        try:
+            pairing = peer.device_information.pairing
+            if pairing.is_paired and pairing.protection_level == level:
+                return
+            if attempt or pairing.is_paired or peer.name != "gbus-hello-asr":
+                raise ConnectionError("Cannot verify authenticated pairing. Check the device in Windows Bluetooth settings.")
+            await pair_over_usb(pairing, port_name or pairing_port(), level)
+        finally:
+            peer.close()
+
+
 async def provision(args, ssid=None, password=None):
     from bleak import BleakClient
     from ipaddress import IPv4Address
 
     device = await find_microphone(args)
     if sys.platform == "win32":
-        from winrt.windows.devices.bluetooth import BluetoothLEDevice
-        from winrt.windows.devices.enumeration import DevicePairingProtectionLevel
-        peer = await BluetoothLEDevice.from_bluetooth_address_async(int(device.address.replace(":", ""), 16))
-        if peer is None:
-            raise ConnectionError("Cannot access Bluetooth device")
-        try:
-            pairing = peer.device_information.pairing
-            level = DevicePairingProtectionLevel.ENCRYPTION_AND_AUTHENTICATION
-            if not pairing.is_paired or pairing.protection_level != level:
-                raise ConnectionError("Pair gbus-hello-asr in Windows Bluetooth settings using the serial PIN first")
-        finally:
-            peer.close()
+        await ensure_windows_pairing(device, args.pair_port)
     async with BleakClient(device) as client:
         # Verify access to the authenticated characteristic before sending credentials.
         if len(await client.read_gatt_char(WIFI_CONFIG)) != 4:

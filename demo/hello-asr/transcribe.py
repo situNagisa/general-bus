@@ -37,7 +37,10 @@ def main():
     parser.add_argument("--address", help="BLE device address")
     parser.add_argument("--provision", nargs="?", const="auto", choices=("auto", "manual"),
                         help="Provision over paired BLE using Windows Mobile Hotspot or manual prompts")
+    parser.add_argument("--pair-port", help="Windows USB serial port for first BLE pairing (default: detect ESP32-S3)")
     args = parser.parse_args()
+    if args.pair_port and (not args.provision or sys.platform != "win32"):
+        parser.error("--pair-port requires --provision on Windows")
     if args.provision and args.transport == "bt":
         parser.error("--provision requires auto or wifi transport")
     if not args.model.is_dir() or not (args.model / "model.bin").is_file():
