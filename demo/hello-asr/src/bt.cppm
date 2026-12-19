@@ -34,6 +34,7 @@ module;
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 
+#include "send_stats.h"
 #include "trigger.h"
 
 extern "C" void ble_store_config_init(void);
@@ -52,6 +53,8 @@ export struct bt_port
 	::std::uint16_t _value_handle = 0;
 	::std::uint16_t _connection = BLE_HS_CONN_HANDLE_NONE;
 	::std::uint16_t _generation = 0;
+	::std::uint32_t _stats_link = 0;
+	::asr::send_stats _stats{};
 
 	// Borrowed pointers only; the item is consumed synchronously inside fire().
 	auto _gap_events() noexcept
@@ -73,11 +76,19 @@ export struct bt_port
 
 	[[nodiscard]] auto ready() const noexcept -> bool;
 
-	[[nodiscard]] auto send(::std::uint32_t index, ::std::span<::std::byte const> pcm) const noexcept
+	[[nodiscard]] auto send(::std::uint32_t index, ::std::span<::std::byte const> pcm) noexcept
 	{
 		return ::exec::create<::stdexec::set_value_t(), ::stdexec::set_error_t(int)>(
 			[this, index, pcm](auto& context) noexcept {
-				auto const result = _submit(index, pcm);
+				auto const state = _link.load(::std::memory_order_acquire);
+				if (state != _stats_link) {
+					_stats_link = state;
+					_stats = {};
+				}
+				auto remaining = pcm;
+				auto const before = esp_timer_get_time();
+				auto const result = _submit(state, index, remaining);
+				_stats.record("BLE", before, pcm.size() - remaining.size(), result);
 				if (result != 0) {
 					::stdexec::set_error(::std::move(context.receiver), result);
 					return;
@@ -92,7 +103,7 @@ export struct bt_port
 	void _handle(ble_gap_event const& event) noexcept;
 	void _publish(bool subscribed) noexcept;
 	void _advertise() noexcept;
-	int _submit(::std::uint32_t index, ::std::span<::std::byte const> pcm) const noexcept;
+	int _submit(::std::uint32_t state, ::std::uint32_t index, ::std::span<::std::byte const>& pcm) const noexcept;
 	static int _on_gap(ble_gap_event* event, void* arg) noexcept;
 	static void _sync() noexcept;
 	static void _host_task(void*) noexcept;
@@ -289,9 +300,8 @@ void bt_port::_advertise() noexcept
 	ESP_LOGI(tag, "Advertising as %s", name);
 }
 
-int bt_port::_submit(::std::uint32_t index, ::std::span<::std::byte const> pcm) const noexcept
+int bt_port::_submit(::std::uint32_t state, ::std::uint32_t index, ::std::span<::std::byte const>& pcm) const noexcept
 {
-	auto const state = _link.load(::std::memory_order_acquire);
 	auto const connection = static_cast<::std::uint16_t>(state);
 	if (connection == BLE_HS_CONN_HANDLE_NONE) {
 		return BLE_HS_ENOTCONN;

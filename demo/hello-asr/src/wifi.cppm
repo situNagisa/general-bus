@@ -22,6 +22,7 @@ module;
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 
+#include "send_stats.h"
 #include "trigger.h"
 
 export module asr.wifi;
@@ -58,6 +59,7 @@ export struct wifi_port
 
 	int _listen;
 	int _client = -1;
+	::asr::send_stats _stats{};
 	::asr::trigger<> _trigger{};
 
 	explicit wifi_port(int server_socket) noexcept : _listen{ server_socket } {}
@@ -142,6 +144,10 @@ export struct wifi_port
 					::stdexec::set_error(::std::move(context.receiver), ENOTCONN);
 					return;
 				}
+				// A one-byte probe is echoed as a zero-sample frame before the next PCM frame.
+				::std::uint8_t probe{};
+				auto const echo = ::recv(connection, &probe, 1, MSG_DONTWAIT) == 1;
+				::std::uint8_t reply[6]{ probe };
 				auto index_le = index;
 				auto count_le = static_cast<::std::uint16_t>(pcm.size() / 2);
 				if constexpr (::std::endian::native != ::std::endian::little)
@@ -150,11 +156,15 @@ export struct wifi_port
 					count_le = ::std::byteswap(count_le);
 				}
 				::iovec vectors[]{
+					::iovec{ reply, sizeof(reply) },
 					::iovec{ &index_le, sizeof(index_le) },
 					::iovec{ &count_le, sizeof(count_le) },
 					::iovec{ const_cast<::std::byte*>(pcm.data()), pcm.size() },
 				};
-				if (auto error = _write_all(connection, vectors); error != 0)
+				auto const before = esp_timer_get_time();
+				auto const error = _write_all(connection, ::std::span{ vectors }.subspan(echo ? 0 : 1));
+				_stats.record("Wi-Fi", before, error ? 0 : pcm.size(), error);
+				if (error != 0)
 				{
 					_client = -1;
 					_trigger.fire();
@@ -177,7 +187,7 @@ export struct wifi_port
 					{
 						// incite 先挂 waiter 再发布 fd；send 失败 fire 时一定已有接收者。
 						auto socket = client._socket;
-						return ::stdexec::starts_on(server_scheduler, _trigger.incite([this, socket]() noexcept { _client = socket; }))
+						return ::stdexec::starts_on(server_scheduler, _trigger.incite([this, socket]() noexcept { _stats = {}; _client = socket; }))
 							| ::stdexec::continues_on(accept_scheduler);
 					})
 					| ::stdexec::upon_error([](auto&& error) noexcept

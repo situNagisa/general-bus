@@ -2,11 +2,43 @@ import asyncio
 import queue
 import struct
 import sys
+import time
 
 RATE = 16000
 SERVICE = "67750003-48c1-4c88-9a73-754200000001"
 AUDIO = "67750003-48c1-4c88-9a73-754200000002"
 WIFI_CONFIG = "67750003-48c1-4c88-9a73-754200000003"
+CCCD = "00002902-0000-1000-8000-00805f9b34fb"
+
+
+class LinkStats:
+    def __init__(self, link, audio):
+        self.link = link
+        self.audio = audio
+        self.start = time.monotonic()
+        self.gaps = audio.gaps
+        self.received = 0
+        self.rtts = []
+
+    def feed(self, index, pcm):
+        self.audio.feed(index, pcm)
+        self.received += len(pcm)
+
+    def report(self):
+        now = time.monotonic()
+        elapsed = now - self.start
+        if elapsed < 5:
+            return
+        kbps = self.received * 8 / elapsed / 1000
+        rtt = "n/a"
+        if self.rtts:
+            rtt = f"{sum(self.rtts) / len(self.rtts):.1f}/{max(self.rtts):.1f} ms"
+        print(f"[{self.link}] RX {kbps:.1f} kbit/s, RTT avg/max {rtt} (n={len(self.rtts)}), "
+              f"gaps {self.audio.gaps - self.gaps}", file=sys.stderr, flush=True)
+        self.start = now
+        self.gaps = self.audio.gaps
+        self.received = 0
+        self.rtts.clear()
 
 
 class AudioChunks:
@@ -74,13 +106,30 @@ async def open_wifi(args):
 async def wifi_stream(pair, audio, stopped):
     reader, writer = pair
     audio.reset()
+    stats = LinkStats("Wi-Fi", audio)
+    token = 0
+    sent = None
+    next_probe = time.monotonic()
     print("Audio transport: Wi-Fi", flush=True)
     try:
         while not stopped.is_set():
+            now = time.monotonic()
+            if now >= next_probe:
+                stats.report()
+                token = (token + 1) & 0xff
+                sent = time.monotonic()
+                writer.write(bytes([token]))
+                await writer.drain()
+                next_probe = now + 1
             index, count = struct.unpack("<IH", await asyncio.wait_for(reader.readexactly(6), 3))
+            if count == 0 and index <= 255:
+                if index == token and sent is not None:
+                    stats.rtts.append((time.monotonic() - sent) * 1000)
+                    sent = None
+                continue
             if not 1 <= count <= 320:
                 raise ValueError("Invalid Wi-Fi audio frame")
-            audio.feed(index, await asyncio.wait_for(reader.readexactly(count * 2), 3))
+            stats.feed(index, await asyncio.wait_for(reader.readexactly(count * 2), 3))
     finally:
         writer.close()
         await writer.wait_closed()
@@ -202,20 +251,37 @@ async def provision(args, ssid=None, password=None):
 
 async def ble_stream(args, audio, stopped):
     from bleak import BleakClient
+    from bleak.exc import BleakError
     device = await find_microphone(args)
     audio.reset()
+
     def notify(_, data):
         if len(data) >= 6 and len(data) % 2 == 0:
-            audio.feed(struct.unpack_from("<I", data)[0], data[4:])
+            stats.feed(struct.unpack_from("<I", data)[0], data[4:])
+
     async with BleakClient(device) as client:
+        stats = LinkStats("BLE", audio)
         await client.start_notify(AUDIO, notify)
         print("Audio transport: BLE (MTU 247 recommended)", flush=True)
-        ticks = 0
+        probe = client.services.get_characteristic(AUDIO).get_descriptor(CCCD)
+        next_probe = time.monotonic()
+        next_wifi = next_probe + 5
         try:
             while not stopped.is_set() and client.is_connected:
                 await asyncio.sleep(0.2)
-                ticks += 1
-                if args.transport == "auto" and ticks % 25 == 0:
+                now = time.monotonic()
+                stats.report()
+                if probe and now >= next_probe:
+                    sent = time.monotonic()
+                    next_probe = sent + 1
+                    try:
+                        reply = await asyncio.wait_for(client.read_gatt_descriptor(probe.handle, use_cached=False), 1)
+                        if reply == b"\x01\x00":
+                            stats.rtts.append((time.monotonic() - sent) * 1000)
+                    except (OSError, asyncio.TimeoutError, BleakError):
+                        pass
+                if args.transport == "auto" and now >= next_wifi:
+                    next_wifi = now + 5
                     try:
                         pair = await open_wifi(args)
                     except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError):

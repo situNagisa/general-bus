@@ -31,6 +31,7 @@ include("${ESP_IDF_ROOT}/tools/cmake/idf.cmake")
 gbus_target_idf_components(${target} PRIVATE
     freertos
     esp_system
+    esp_timer
     log
     nvs_flash
     esp_wifi
