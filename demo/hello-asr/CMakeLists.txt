@@ -25,13 +25,6 @@ target_link_libraries(${target} PRIVATE gbus::esp)
 option(GBUS_INMP441_RIGHT "Read right microphone slot" OFF)
 target_compile_definitions(${target} PRIVATE GBUS_INMP441_RIGHT=$<BOOL:${GBUS_INMP441_RIGHT}>)
 
-set(GBUS_ASR_STA_CONFIG "" CACHE FILEPATH "Local hotspot configuration header; empty selects SoftAP")
-if(GBUS_ASR_STA_CONFIG)
-    configure_file("${GBUS_ASR_STA_CONFIG}" "${CMAKE_CURRENT_BINARY_DIR}/asr_sta.h" COPYONLY)
-    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-    target_compile_definitions(${target} PRIVATE GBUS_ASR_STA=1)
-endif()
-
 find_package(ESP-IDF 6.3 REQUIRED MODULE)
 include("${ESP_IDF_ROOT}/tools/cmake/idf.cmake")
 

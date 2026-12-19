@@ -19,6 +19,8 @@ module;
 #include <exec/sequence/ignore_all_values.hpp>
 
 #include "esp_err.h"
+#include "esp_random.h"
+#include "host/ble_sm.h"
 #include "esp_log.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -34,10 +36,15 @@ module;
 
 #include "trigger.h"
 
+extern "C" void ble_store_config_init(void);
+
 export module asr_bt;
 
 export struct bt_port
 {
+	bool (*configure)(::std::span<::std::uint8_t const>, ::std::span<::std::uint8_t const>);
+	::std::uint32_t (*address)();
+
 	// Low 16 bits: subscribed connection handle, or BLE_HS_CONN_HANDLE_NONE.
 	// High 16 bits: generation, bumped whenever that snapshot changes.
 	::std::atomic<::std::uint32_t> _link{ static_cast<::std::uint32_t>(BLE_HS_CONN_HANDLE_NONE) };
@@ -103,8 +110,11 @@ const ble_uuid128_t service_uuid = BLE_UUID128_INIT(
 const ble_uuid128_t audio_uuid = BLE_UUID128_INIT(
 	0x02, 0x00, 0x00, 0x00, 0x42, 0x75, 0x73, 0x9a,
 	0x88, 0x4c, 0xc1, 0x48, 0x03, 0x00, 0x75, 0x67);
+const ble_uuid128_t wifi_uuid = BLE_UUID128_INIT(
+	0x03, 0x00, 0x00, 0x00, 0x42, 0x75, 0x73, 0x9a,
+	0x88, 0x4c, 0xc1, 0x48, 0x03, 0x00, 0x75, 0x67);
 ::std::uint8_t own_address_type;
-ble_gatt_chr_def characteristics[2]{};
+ble_gatt_chr_def characteristics[3]{};
 ble_gatt_svc_def services[2]{};
 
 void check(int result)
@@ -113,6 +123,28 @@ void check(int result)
 		ESP_LOGE(tag, "NimBLE error: %d", result);
 		::std::abort();
 	}
+}
+
+int wifi_access(::std::uint16_t, ::std::uint16_t, ble_gatt_access_ctxt* ctx, void* arg)
+{
+	auto& port = *static_cast<bt_port*>(arg);
+	if (ctx->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+		auto ip = port.address();
+		return os_mbuf_append(ctx->om, &ip, sizeof(ip)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+	}
+	if (ctx->op != BLE_GATT_ACCESS_OP_WRITE_CHR)
+		return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+
+	// One byte SSID length, followed by UTF-8 SSID and passphrase.
+	::std::uint8_t packet[1 + 32 + 63];
+	::std::uint16_t size = 0;
+	if (ble_hs_mbuf_to_flat(ctx->om, packet, sizeof(packet), &size) != 0 || size < 10)
+		return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+	auto const n = packet[0];
+	if (n == 0 || n > 32 || size < 1 + n + 8 || size > 1 + n + 63 || ::std::memchr(packet + 1, 0, size - 1))
+		return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+	auto payload = ::std::span{ packet + 1, static_cast<::std::size_t>(size - 1) };
+	return port.configure(payload.first(n), payload.subspan(n)) ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
 int access(::std::uint16_t, ::std::uint16_t, ble_gatt_access_ctxt*, void*)
@@ -141,11 +173,24 @@ void bt_port::_start() noexcept
 	characteristics[0].access_cb = access;
 	characteristics[0].flags = BLE_GATT_CHR_F_NOTIFY;
 	characteristics[0].val_handle = &_value_handle;
+	characteristics[1].uuid = &wifi_uuid.u;
+	characteristics[1].access_cb = wifi_access;
+	characteristics[1].arg = this;
+	characteristics[1].flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_READ_AUTHEN
+		| BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN;
 	services[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
 	services[0].uuid = &service_uuid.u;
 	services[0].characteristics = characteristics;
 	check(ble_gatts_count_cfg(services));
 	check(ble_gatts_add_svcs(services));
+	ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_ONLY;
+	ble_hs_cfg.sm_mitm = 1;
+	ble_hs_cfg.sm_sc = 1;
+	ble_hs_cfg.sm_sc_only = 1;
+	ble_hs_cfg.sm_bonding = 1;
+	ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+	ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+	ble_store_config_init();
 	ble_hs_cfg.sync_cb = &bt_port::_sync;
 	nimble_port_freertos_init(&bt_port::_host_task);
 }
@@ -177,6 +222,16 @@ void bt_port::_handle(ble_gap_event const& event) noexcept
 		_publish(false);
 		ESP_LOGI(tag, "Computer disconnected");
 		_advertise();
+		break;
+	case BLE_GAP_EVENT_PASSKEY_ACTION:
+		if (event.passkey.params.action == BLE_SM_IOACT_DISP) {
+			ble_sm_io io{};
+			io.action = BLE_SM_IOACT_DISP;
+			io.passkey = esp_random() % 1000000;
+			ESP_LOGI(tag, "Bluetooth pairing PIN: %06u", static_cast<unsigned>(io.passkey));
+			if (ble_sm_inject_io(event.passkey.conn_handle, &io) != 0)
+				ESP_LOGW(tag, "Pairing failed");
+		}
 		break;
 	case BLE_GAP_EVENT_MTU:
 		ESP_LOGI(tag, "ATT MTU: %u", static_cast<unsigned>(event.mtu.value));

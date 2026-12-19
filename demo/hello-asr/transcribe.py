@@ -4,7 +4,7 @@ import sys
 import queue
 import threading
 from pathlib import Path
-from transport import receive
+from transport import provision, receive
 
 
 RATE = 16000
@@ -35,11 +35,27 @@ def main():
     parser.add_argument("--seconds", type=float, default=3, help="Audio chunk duration, 1..10 seconds")
     parser.add_argument("--transport", choices=("auto", "wifi", "bt"), default="auto")
     parser.add_argument("--address", help="BLE device address")
+    parser.add_argument("--provision", action="store_true", help="Send hotspot settings over paired BLE and use the assigned IP")
     args = parser.parse_args()
+    if args.provision and args.transport == "bt":
+        parser.error("--provision requires auto or wifi transport")
     if not args.model.is_dir() or not (args.model / "model.bin").is_file():
         parser.error("--model must point to a downloaded CTranslate2 Whisper model directory with model.bin")
     if not 1 <= args.seconds <= 10:
         parser.error("--seconds must be 1..10")
+
+    if args.provision:
+        import asyncio
+        from getpass import getpass
+        from bleak.exc import BleakError
+        if not sys.stdin.isatty():
+            parser.error("--provision requires an interactive terminal")
+        ssid = input("Hotspot SSID: ")
+        try:
+            args.host = asyncio.run(provision(args, ssid, getpass("Hotspot password: ")))
+        except (OSError, ValueError, BleakError) as error:
+            raise SystemExit(f"BLE provisioning failed: {error}") from error
+        print(f"STA connected: {args.host}", flush=True)
 
     import numpy as np
     dll_handles = cuda_libraries() if args.device == "cuda" else []

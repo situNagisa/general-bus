@@ -6,6 +6,7 @@ import sys
 RATE = 16000
 SERVICE = "67750003-48c1-4c88-9a73-754200000001"
 AUDIO = "67750003-48c1-4c88-9a73-754200000002"
+WIFI_CONFIG = "67750003-48c1-4c88-9a73-754200000003"
 
 
 class AudioChunks:
@@ -85,13 +86,53 @@ async def wifi_stream(pair, audio, stopped):
         await writer.wait_closed()
 
 
-async def ble_stream(args, audio, stopped):
-    from bleak import BleakClient, BleakScanner
+async def find_microphone(args):
+    from bleak import BleakScanner
     device = await BleakScanner.find_device_by_filter(
         lambda device, adv: (device.address.lower() == args.address.lower()) if args.address
         else SERVICE in adv.service_uuids, timeout=5)
     if device is None:
         raise ConnectionError("BLE microphone not found")
+    return device
+
+
+async def provision(args, ssid, password):
+    from bleak import BleakClient
+    from ipaddress import IPv4Address
+
+    name, key = ssid.encode(), password.encode()
+    if not 1 <= len(name) <= 32 or not 8 <= len(key) <= 63 or b"\0" in name + key:
+        raise ValueError("Expected 1-32 SSID bytes and 8-63 passphrase bytes, without NUL")
+    device = await find_microphone(args)
+    if sys.platform == "win32":
+        from winrt.windows.devices.bluetooth import BluetoothLEDevice
+        from winrt.windows.devices.enumeration import DevicePairingProtectionLevel
+        peer = await BluetoothLEDevice.from_bluetooth_address_async(int(device.address.replace(":", ""), 16))
+        if peer is None:
+            raise ConnectionError("Cannot access Bluetooth device")
+        try:
+            pairing = peer.device_information.pairing
+            level = DevicePairingProtectionLevel.ENCRYPTION_AND_AUTHENTICATION
+            if not pairing.is_paired or pairing.protection_level != level:
+                raise ConnectionError("Pair gbus-hello-asr in Windows Bluetooth settings using the serial PIN first")
+        finally:
+            peer.close()
+    async with BleakClient(device) as client:
+        # Verify access to the authenticated characteristic before sending credentials.
+        if len(await client.read_gatt_char(WIFI_CONFIG)) != 4:
+            raise ValueError("Unexpected provisioning response")
+        await client.write_gatt_char(WIFI_CONFIG, bytes([len(name)]) + name + key, response=True)
+        for _ in range(40):
+            await asyncio.sleep(0.5)
+            ip = IPv4Address(bytes(await client.read_gatt_char(WIFI_CONFIG)))
+            if not ip.is_unspecified:
+                return str(ip)
+    raise TimeoutError("No STA address received. Check the 2.4 GHz hotspot and password.")
+
+
+async def ble_stream(args, audio, stopped):
+    from bleak import BleakClient
+    device = await find_microphone(args)
     audio.reset()
     def notify(_, data):
         if len(data) >= 6 and len(data) % 2 == 0:
