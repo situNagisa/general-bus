@@ -228,10 +228,17 @@ void bt_port::_handle(ble_gap_event const& event) noexcept
 			ble_sm_io io{};
 			io.action = BLE_SM_IOACT_DISP;
 			io.passkey = esp_random() % 1000000;
-			ESP_LOGI(tag, "Bluetooth pairing PIN: %06u", static_cast<unsigned>(io.passkey));
-			if (ble_sm_inject_io(event.passkey.conn_handle, &io) != 0)
-				ESP_LOGW(tag, "Pairing failed");
+			auto const result = ble_sm_inject_io(event.passkey.conn_handle, &io);
+			if (result == 0)
+				ESP_LOGI(tag, "Bluetooth pairing PIN: %06u", static_cast<unsigned>(io.passkey));
+			else if (result == BLE_HS_EALREADY)
+				ESP_LOGI(tag, "Pairing input already accepted; keep the previous PIN");
+			else
+				ESP_LOGW(tag, "Pairing input rejected: %d", result);
 		}
+		break;
+	case BLE_GAP_EVENT_PAIRING_COMPLETE:
+		ESP_LOGI(tag, "Pairing complete: status=%d", event.pairing_complete.status);
 		break;
 	case BLE_GAP_EVENT_MTU:
 		ESP_LOGI(tag, "ATT MTU: %u", static_cast<unsigned>(event.mtu.value));
