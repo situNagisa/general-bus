@@ -33,6 +33,9 @@ module;
 #include <esp/run_loop.h>
 
 #include "trigger.h"
+#ifdef GBUS_ASR_STA
+#include "asr_sta.h"
+#endif
 
 export module hello;
 import asr_bt;
@@ -41,9 +44,30 @@ import asr.wifi;
 
 namespace {
 constexpr auto tag = "hello-asr";
+constexpr int port = 3333;
+#ifdef GBUS_ASR_STA
+constexpr char ssid[] = GBUS_STA_SSID;
+constexpr char password[] = GBUS_STA_PASSWORD;
+static_assert(sizeof(ssid) > 1 && sizeof(ssid) <= 33, "SSID must be 1-32 bytes");
+static_assert(sizeof(password) >= 9 && sizeof(password) <= 64, "Passphrase must be 8-63 bytes");
+
+void station_event(void*, esp_event_base_t base, ::std::int32_t id, void* data)
+{
+	if (base == IP_EVENT) {
+		auto const* event = static_cast<ip_event_got_ip_t const*>(data);
+		ESP_LOGI(tag, "STA connected; PCM stream at " IPSTR ":%d", IP2STR(&event->ip_info.ip), port);
+		return;
+	}
+	if (id == WIFI_EVENT_STA_DISCONNECTED) {
+		auto const* event = static_cast<wifi_event_sta_disconnected_t const*>(data);
+		ESP_LOGW(tag, "STA disconnected (reason %u); reconnecting", static_cast<unsigned>(event->reason));
+	}
+	ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_connect());
+}
+#else
 constexpr auto ssid = "gbus-hello-asr";
 constexpr auto password = "gbus-demo-123";
-constexpr int port = 3333;
+#endif
 constexpr ::std::uint16_t samples_per_block = 120;
 
 struct pcm_frame
@@ -124,12 +148,27 @@ export void run_hello()
 	{
 		ESP_ERROR_CHECK(esp_netif_init());
 		ESP_ERROR_CHECK(esp_event_loop_create_default());
+#ifdef GBUS_ASR_STA
+		auto* netif = esp_netif_create_default_wifi_sta();
+#else
 		auto* netif = esp_netif_create_default_wifi_ap();
+#endif
 		ESP_ERROR_CHECK(netif ? ESP_OK : ESP_FAIL);
 		wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
 		ESP_ERROR_CHECK(esp_wifi_init(&init));
 		ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
 		wifi_config_t config{};
+#ifdef GBUS_ASR_STA
+		ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_START, station_event, nullptr));
+		ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, station_event, nullptr));
+		ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, station_event, nullptr));
+		::std::memcpy(config.sta.ssid, ssid, sizeof(ssid) - 1);
+		::std::memcpy(config.sta.password, password, sizeof(password) - 1);
+		config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+		ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+		ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
+		ESP_ERROR_CHECK(esp_wifi_start());
+#else
 		::std::memcpy(config.ap.ssid, ssid, ::std::strlen(ssid));
 		config.ap.ssid_len = ::std::strlen(ssid);
 		::std::memcpy(config.ap.password, password, ::std::strlen(password));
@@ -142,6 +181,7 @@ export void run_hello()
 		esp_netif_ip_info_t ip{};
 		ESP_ERROR_CHECK(esp_netif_get_ip_info(netif, &ip));
 		ESP_LOGI(tag, "Connect to %s; PCM stream at " IPSTR ":%d", ssid, IP2STR(&ip.ip), port);
+#endif
 	}
 
 	const int server_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
