@@ -96,13 +96,24 @@ async def find_microphone(args):
     return device
 
 
-async def provision(args, ssid, password):
+def windows_hotspot():
+    from winrt.windows.networking.connectivity import NetworkInformation
+    from winrt.windows.networking.networkoperators import NetworkOperatorTetheringManager, TetheringOperationalState
+
+    profile = NetworkInformation.get_internet_connection_profile()
+    if profile is None:
+        raise ConnectionError("No active Internet connection. Use --provision manual for a different hotspot.")
+    manager = NetworkOperatorTetheringManager.create_from_connection_profile(profile)
+    if manager.tethering_operational_state != TetheringOperationalState.ON:
+        raise ConnectionError("Turn on Windows Mobile Hotspot (2.4 GHz) or use --provision manual")
+    config = manager.get_current_access_point_configuration()
+    return config.ssid, config.passphrase
+
+
+async def provision(args, ssid=None, password=None):
     from bleak import BleakClient
     from ipaddress import IPv4Address
 
-    name, key = ssid.encode(), password.encode()
-    if not 1 <= len(name) <= 32 or not 8 <= len(key) <= 63 or b"\0" in name + key:
-        raise ValueError("Expected 1-32 SSID bytes and 8-63 passphrase bytes, without NUL")
     device = await find_microphone(args)
     if sys.platform == "win32":
         from winrt.windows.devices.bluetooth import BluetoothLEDevice
@@ -121,6 +132,11 @@ async def provision(args, ssid, password):
         # Verify access to the authenticated characteristic before sending credentials.
         if len(await client.read_gatt_char(WIFI_CONFIG)) != 4:
             raise ValueError("Unexpected provisioning response")
+        if ssid is None:
+            ssid, password = windows_hotspot()
+        name, key = ssid.encode(), password.encode()
+        if not 1 <= len(name) <= 32 or not 8 <= len(key) <= 63 or b"\0" in name + key:
+            raise ValueError("Expected 1-32 SSID bytes and 8-63 passphrase bytes, without NUL")
         await client.write_gatt_char(WIFI_CONFIG, bytes([len(name)]) + name + key, response=True)
         for _ in range(40):
             await asyncio.sleep(0.5)

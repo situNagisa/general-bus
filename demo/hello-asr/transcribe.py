@@ -35,7 +35,8 @@ def main():
     parser.add_argument("--seconds", type=float, default=3, help="Audio chunk duration, 1..10 seconds")
     parser.add_argument("--transport", choices=("auto", "wifi", "bt"), default="auto")
     parser.add_argument("--address", help="BLE device address")
-    parser.add_argument("--provision", action="store_true", help="Send hotspot settings over paired BLE and use the assigned IP")
+    parser.add_argument("--provision", nargs="?", const="auto", choices=("auto", "manual"),
+                        help="Provision over paired BLE using Windows Mobile Hotspot or manual prompts")
     args = parser.parse_args()
     if args.provision and args.transport == "bt":
         parser.error("--provision requires auto or wifi transport")
@@ -48,13 +49,16 @@ def main():
         import asyncio
         from getpass import getpass
         from bleak.exc import BleakError
-        if not sys.stdin.isatty():
-            parser.error("--provision requires an interactive terminal")
-        ssid = input("Hotspot SSID: ")
+        credentials = ()
+        if args.provision == "manual" or sys.platform != "win32":
+            if not sys.stdin.isatty():
+                parser.error("Manual provisioning requires an interactive terminal")
+            credentials = (input("Hotspot SSID: "), getpass("Hotspot password: "))
         try:
-            args.host = asyncio.run(provision(args, ssid, getpass("Hotspot password: ")))
-        except (OSError, ValueError, BleakError) as error:
+            args.host = asyncio.run(provision(args, *credentials))
+        except (OSError, ValueError, BleakError, ImportError) as error:
             raise SystemExit(f"BLE provisioning failed: {error}") from error
+        del credentials
         print(f"STA connected: {args.host}", flush=True)
 
     import numpy as np
