@@ -20,7 +20,7 @@ module;
 
 #include "esp_err.h"
 #include "esp_random.h"
-#include "host/ble_sm.h"
+
 #include "esp_log.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
