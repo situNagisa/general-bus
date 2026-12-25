@@ -218,7 +218,11 @@ private:
 		}
 
 		template <::stdexec::receiver Receiver>
-		auto connect(this auto&& self, Receiver&& rcvr) noexcept(std::is_nothrow_constructible_v<Action, decltype((static_cast<decltype(self)&&>(self)._action))> && std::is_nothrow_constructible_v<std::decay_t<Receiver>, Receiver>) -> operation_type<std::decay_t<Receiver>, Action> {
+		auto connect(this auto&& self, Receiver&& rcvr)
+			noexcept(std::is_nothrow_constructible_v<Action, decltype((static_cast<decltype(self)&&>(self)._action))>
+				&& std::is_nothrow_constructible_v<std::decay_t<Receiver>, Receiver>)
+			-> operation_type<std::decay_t<Receiver>, Action>
+			requires std::constructible_from<Action, decltype((static_cast<decltype(self)&&>(self)._action))> {
 			// C++17 强制拷贝消除：直接在调用方栈/父操作状态中原地构造不可移动的 operation_type
 			return operation_type<std::decay_t<Receiver>, Action>{self._source, static_cast<decltype(self)&&>(self)._action, static_cast<Receiver&&>(rcvr)};
 		}
@@ -287,7 +291,7 @@ public:
 	using scheduler = scheduler_type;
 
 	// 单等待者事件源：每个 event 各持一份未完成等待，互不覆盖；
-	// 节点发布后另一核可立即消费并销毁该 operation state，start 返回后不得再访问
+	// 节点发布后另一核可立即消费并销毁该 operation state，发布后（start 尚未返回时也一样）不得再访问 op
 	// loop、event 与节点都由 ISR 直接读写，必须位于内部 RAM
 	struct event {
 		static_assert(AllowIsr, "event 仅在 isr_run_loop 上可用");

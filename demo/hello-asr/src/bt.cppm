@@ -18,10 +18,14 @@ module;
 #include <exec/sequence/transform_each.hpp>
 #include <exec/sequence/ignore_all_values.hpp>
 
+#include <nagisa/concurrency/incite_on.h>
+#include <nagisa/concurrency/schedulers/trigger.h>
+
 #include "esp_err.h"
 #include "esp_random.h"
 
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
@@ -35,7 +39,6 @@ module;
 #include "services/gatt/ble_svc_gatt.h"
 
 #include "send_stats.h"
-#include "trigger.h"
 
 extern "C" void ble_store_config_init(void);
 
@@ -46,32 +49,84 @@ export struct bt_port
 	bool (*configure)(::std::span<::std::uint8_t const>, ::std::span<::std::uint8_t const>);
 	::std::uint32_t (*address)();
 
+	struct mux_lock
+	{
+		::portMUX_TYPE _mux = portMUX_INITIALIZER_UNLOCKED;
+
+		void lock() noexcept { portENTER_CRITICAL(&_mux); }
+		void unlock() noexcept { portEXIT_CRITICAL(&_mux); }
+	};
+
+	struct sync_waiter
+	{
+		void* context = nullptr;
+		void (*complete)(void*, int) noexcept = nullptr;
+	};
+
 	// Low 16 bits: subscribed connection handle, or BLE_HS_CONN_HANDLE_NONE.
 	// High 16 bits: generation, bumped whenever that snapshot changes.
 	::std::atomic<::std::uint32_t> _link{ static_cast<::std::uint32_t>(BLE_HS_CONN_HANDLE_NONE) };
-	::asr::trigger<::ble_gap_event const*> _gap{};
+	::nagisa::concurrency::basic_trigger<mux_lock, ::ble_gap_event const*> _gap{};
 	::std::uint16_t _value_handle = 0;
 	::std::uint16_t _connection = BLE_HS_CONN_HANDLE_NONE;
 	::std::uint16_t _generation = 0;
 	::std::uint32_t _stats_link = 0;
 	::asr::send_stats _stats{};
 
-	// Borrowed pointers only; the item is consumed synchronously inside fire().
-	auto _gap_events() noexcept
+	[[nodiscard]] auto _on_sync() noexcept
 	{
+		return ::exec::create<::stdexec::set_value_t(), ::stdexec::set_error_t(int)>(
+			[this](auto& context) noexcept {
+				if (auto const result = _start(); result != 0) {
+					::stdexec::set_error(::std::move(context.receiver), result);
+					return;
+				}
+				using receiver = ::std::remove_reference_t<decltype(context.receiver)>;
+				auto& slot = ::std::get<0>(context.args);
+				slot = sync_waiter{
+					.context = &context.receiver,
+					.complete = +[](void* that, int result) noexcept {
+						if (result != 0) {
+							::stdexec::set_error(::std::move(*static_cast<receiver*>(that)), result);
+							return;
+						}
+						::stdexec::set_value(::std::move(*static_cast<receiver*>(that)));
+					},
+				};
+				// 发布后另一核可能立即回调 _sync() 并销毁 operation state，之后不得再访问 context
+				_sync_pending.store(&slot, ::std::memory_order_release);
+				nimble_port_freertos_init(&bt_port::_host_task);
+			},
+			sync_waiter{});
+	}
+
+	// Borrowed pointers only; the item is consumed synchronously inside _gap.run().
+	[[nodiscard]] auto _gap_events() noexcept
+	{
+		constexpr auto ignore = ::stdexec::then([](auto&&...) noexcept{});
+
 		return ::exec::iterate(::std::views::iota(0u))
-			| ::exec::transform_each(::stdexec::let_value([this](unsigned) noexcept {
-				return _gap.incite([this]() noexcept { _start(); });
-			}));
+			| ::exec::transform_each(
+				ignore
+				| ::stdexec::continues_on(_gap.get_scheduler())
+			);
 	}
 
 	[[nodiscard]] auto serve() noexcept
 	{
-		return _gap_events()
-			| ::exec::transform_each(::stdexec::then([this](::ble_gap_event const* event) noexcept {
+		return _on_sync()
+			| ::stdexec::let_value([this]() noexcept {
+				return ::stdexec::just([this]() noexcept { _advertise(); })
+					| ::nagisa::concurrency::incite_on(_gap.get_scheduler());
+			})
+			| ::stdexec::let_value([this](::ble_gap_event const* event) noexcept {
 				_handle(*event);
-			}))
-			| ::exec::ignore_all_values();
+				return _gap_events()
+					| ::exec::transform_each(::stdexec::then([this](::ble_gap_event const* next) noexcept {
+						_handle(*next);
+					}))
+					| ::exec::ignore_all_values();
+			});
 	}
 
 	[[nodiscard]] auto ready() const noexcept -> bool;
@@ -97,9 +152,10 @@ export struct bt_port
 			});
 	}
 
-	inline static bt_port* _sync_owner = nullptr;
+	inline static ::std::atomic<sync_waiter*> _sync_pending{ nullptr };
 
-	void _start() noexcept;
+	int _start() noexcept;
+	static int _resolve_address() noexcept;
 	void _handle(ble_gap_event const& event) noexcept;
 	void _publish(bool subscribed) noexcept;
 	void _advertise() noexcept;
@@ -170,16 +226,16 @@ auto bt_port::ready() const noexcept -> bool
 		!= BLE_HS_CONN_HANDLE_NONE;
 }
 
-void bt_port::_start() noexcept
+int bt_port::_start() noexcept
 {
-	if (_sync_owner != nullptr) {
-		return;
+	if (auto const result = nimble_port_init(); result != ESP_OK) {
+		return static_cast<int>(result);
 	}
-	_sync_owner = this;
-	ESP_ERROR_CHECK(nimble_port_init());
 	ble_svc_gap_init();
 	ble_svc_gatt_init();
-	check(ble_svc_gap_device_name_set(name));
+	if (auto const result = ble_svc_gap_device_name_set(name); result != 0) {
+		return result;
+	}
 	characteristics[0].uuid = &audio_uuid.u;
 	characteristics[0].access_cb = access;
 	characteristics[0].flags = BLE_GATT_CHR_F_NOTIFY;
@@ -192,8 +248,12 @@ void bt_port::_start() noexcept
 	services[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
 	services[0].uuid = &service_uuid.u;
 	services[0].characteristics = characteristics;
-	check(ble_gatts_count_cfg(services));
-	check(ble_gatts_add_svcs(services));
+	if (auto const result = ble_gatts_count_cfg(services); result != 0) {
+		return result;
+	}
+	if (auto const result = ble_gatts_add_svcs(services); result != 0) {
+		return result;
+	}
 	ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_ONLY;
 	ble_hs_cfg.sm_mitm = 1;
 	ble_hs_cfg.sm_sc = 1;
@@ -203,7 +263,7 @@ void bt_port::_start() noexcept
 	ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
 	ble_store_config_init();
 	ble_hs_cfg.sync_cb = &bt_port::_sync;
-	nimble_port_freertos_init(&bt_port::_host_task);
+	return 0;
 }
 
 void bt_port::_handle(ble_gap_event const& event) noexcept
@@ -349,16 +409,24 @@ int bt_port::_on_gap(ble_gap_event* event, void* arg) noexcept
 {
 	auto& self = *static_cast<bt_port*>(arg);
 	if (event->type != BLE_GAP_EVENT_NOTIFY_TX) {
-		self._gap.fire(event);
+		self._gap.run(static_cast<::ble_gap_event const*>(event));
 	}
 	return 0;
 }
 
+int bt_port::_resolve_address() noexcept
+{
+	if (auto const result = ble_hs_util_ensure_addr(0); result != 0) {
+		return result;
+	}
+	return ble_hs_id_infer_auto(0, &own_address_type);
+}
+
 void bt_port::_sync() noexcept
 {
-	check(ble_hs_util_ensure_addr(0));
-	check(ble_hs_id_infer_auto(0, &own_address_type));
-	_sync_owner->_advertise();
+	if (auto* pending = _sync_pending.exchange(nullptr, ::std::memory_order_acquire)) {
+		pending->complete(pending->context, _resolve_address());
+	}
 }
 
 void bt_port::_host_task(void*) noexcept
