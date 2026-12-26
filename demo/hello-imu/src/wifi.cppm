@@ -1,15 +1,69 @@
 module;
 
+#include <array>
+#include <bit>
 #include <cassert>
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
+#include <type_traits>
 #include <utility>
+
+#include <stdexec/execution.hpp>
+#include <exec/create.hpp>
 
 #include "lwip/sockets.h"
 
 export module imu.wifi;
+import imu.txrx;
+
+namespace wifi::detail
+{
+template <class>
+inline constexpr bool always_false = false;
+
+template <class T>
+constexpr auto to_le(T value) noexcept -> T
+{
+	if constexpr (::std::endian::native != ::std::endian::little)
+		value = ::std::byteswap(value);
+	return value;
+}
+
+template <class Env>
+consteval void check_requirements() noexcept
+{
+	constexpr bool cap_intact = true;
+	constexpr bool cap_ordered = false;
+	constexpr ::std::size_t cap_localized = 1;
+	constexpr bool cap_gapless = false;
+	constexpr bool cap_authentic = true;
+	constexpr bool cap_unique = true;
+
+	constexpr bool req_intact = decltype(::txrx::get_intact(::std::declval<Env const&>()))::value;
+	constexpr bool req_ordered = decltype(::txrx::get_ordered(::std::declval<Env const&>()))::value;
+	constexpr ::std::size_t req_localized = decltype(::txrx::get_localized(::std::declval<Env const&>()))::value;
+	constexpr bool req_gapless = decltype(::txrx::get_gapless(::std::declval<Env const&>()))::value;
+	constexpr bool req_authentic = decltype(::txrx::get_authentic(::std::declval<Env const&>()))::value;
+	constexpr bool req_unique = decltype(::txrx::get_unique(::std::declval<Env const&>()))::value;
+
+	if constexpr (req_intact && !cap_intact)
+		static_assert(always_false<Env>, "txrx requirement not satisfied: intact");
+	if constexpr (req_ordered && !cap_ordered)
+		static_assert(always_false<Env>, "txrx requirement not satisfied: ordered");
+	if constexpr (req_gapless && !cap_gapless)
+		static_assert(always_false<Env>, "txrx requirement not satisfied: gapless");
+	if constexpr (req_authentic && !cap_authentic)
+		static_assert(always_false<Env>, "txrx requirement not satisfied: authentic");
+	if constexpr (req_unique && !cap_unique)
+		static_assert(always_false<Env>, "txrx requirement not satisfied: unique");
+	if constexpr (req_localized != 0 && (cap_localized == 0 || cap_localized > req_localized))
+		static_assert(always_false<Env>, "txrx requirement not satisfied: localized");
+}
+} // namespace wifi::detail
 
 export namespace wifi
 {
@@ -34,20 +88,11 @@ struct client
 		return *this;
 	}
 
-	~client() noexcept
-	{
-		close();
-	}
+	~client() noexcept { close(); }
 
-	[[nodiscard]] constexpr int fd() const noexcept
-	{
-		return _fd;
-	}
+	[[nodiscard]] constexpr int fd() const noexcept { return _fd; }
 
-	[[nodiscard]] constexpr explicit operator bool() const noexcept
-	{
-		return _fd >= 0;
-	}
+	[[nodiscard]] constexpr explicit operator bool() const noexcept{ return _fd >= 0; }
 
 	void close() noexcept
 	{
@@ -79,20 +124,11 @@ struct listener
 		return *this;
 	}
 
-	~listener() noexcept
-	{
-		close();
-	}
+	~listener() noexcept { close(); }
 
-	[[nodiscard]] constexpr int fd() const noexcept
-	{
-		return _fd;
-	}
+	[[nodiscard]] constexpr int fd() const noexcept { return _fd; }
 
-	[[nodiscard]] constexpr explicit operator bool() const noexcept
-	{
-		return _fd >= 0;
-	}
+	[[nodiscard]] constexpr explicit operator bool() const noexcept { return _fd >= 0; }
 
 	void close() noexcept
 	{
@@ -100,10 +136,95 @@ struct listener
 			::close(::std::exchange(_fd, -1));
 	}
 
-	[[nodiscard]] auto accept(::std::span<::std::byte const> header = {}) const noexcept
-		-> ::std::expected<client, int>;
+	[[nodiscard]] auto accept(::std::span<::std::byte const> header = {}) const noexcept -> ::std::expected<client, int>;
 };
 }
+
+export struct tcp_port
+{
+	::wifi::client const& _client;
+
+	constexpr explicit tcp_port(::wifi::client const& client) noexcept
+		: _client{ client }
+	{}
+
+	[[nodiscard]] auto send(::std::span<::iovec> vectors) const noexcept
+	{
+		assert(_client);
+		return ::exec::create<::stdexec::set_value_t(), ::stdexec::set_error_t(int)>(
+			[&client = _client, vectors](auto& context) noexcept
+			{
+				using env_t = ::stdexec::env_of_t<decltype(context.receiver)>;
+				wifi::detail::check_requirements<env_t>();
+
+				::std::size_t total = 0;
+				for (auto const& vec : vectors)
+					total += vec.iov_len;
+				if (total > ::std::numeric_limits<::std::uint16_t>::max())
+				{
+					::stdexec::set_error(::std::move(context.receiver), EMSGSIZE);
+					return;
+				}
+				auto len_le = wifi::detail::to_le(static_cast<::std::uint16_t>(total));
+				::iovec len_vec{ &len_le, sizeof(len_le) };
+				if (auto const error = client.send(::std::span{ &len_vec, 1 }); error != 0)
+				{
+					::stdexec::set_error(::std::move(context.receiver), error);
+					return;
+				}
+				if (auto const error = client.send(vectors); error != 0)
+				{
+					::stdexec::set_error(::std::move(context.receiver), error);
+					return;
+				}
+				::stdexec::set_value(::std::move(context.receiver));
+			});
+	}
+};
+
+export struct udp_port
+{
+	::wifi::client const& _client;
+
+	[[nodiscard]] auto send(::std::span<::iovec> vectors) const noexcept
+	{
+		assert(_client);
+		return ::exec::create<::stdexec::set_value_t(), ::stdexec::set_error_t(int)>(
+			[&client = _client, vectors](auto& context) noexcept
+			{
+				using env_t = ::stdexec::env_of_t<decltype(context.receiver)>;
+				wifi::detail::check_requirements<env_t>();
+
+				if (auto const error = client.send(vectors); error != 0)
+				{
+					::stdexec::set_error(::std::move(context.receiver), error);
+					return;
+				}
+				::stdexec::set_value(::std::move(context.receiver));
+			});
+	}
+};
+
+export struct ordered_udp_port
+{
+	udp_port _port;
+	::std::uint32_t _index = 0;
+
+	template <class = void>
+	[[nodiscard]] auto send(::std::span<::std::byte const> data) noexcept
+	{
+		return ::stdexec::just(::std::uint32_t{}, ::std::array<::iovec, 2>{})
+			| ::stdexec::let_value([this, data](::std::uint32_t& index_le, ::std::array<::iovec, 2>& vecs) noexcept
+			{
+				++this->_index;
+				index_le = wifi::detail::to_le(this->_index);
+				vecs[0] = { &index_le, sizeof(index_le) };
+				vecs[1] = { const_cast<::std::byte*>(data.data()), data.size() };
+				return this->_port.send(vecs);
+			})
+			| ::stdexec::write_env(::stdexec::prop{ ::txrx::get_ordered, ::std::false_type{} });
+	}
+};
 
 module : private;
 
@@ -140,8 +261,7 @@ int ::wifi::client::send(::std::span<::iovec> vectors) const noexcept
 	return 0;
 }
 
-auto ::wifi::listener::accept(::std::span<::std::byte const> header) const noexcept
-	-> ::std::expected<client, int>
+auto ::wifi::listener::accept(::std::span<::std::byte const> header) const noexcept -> ::std::expected<client, int>
 {
 	assert(_fd >= 0);
 	auto const fd = ::accept(_fd, nullptr, nullptr);

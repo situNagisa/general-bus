@@ -411,18 +411,18 @@ auto run_imu(
 	auto acquire_tcp = [&]() noexcept
 	{
 		return ::stdexec::just()
-			| ::stdexec::then([&]() noexcept -> ::std::optional<tcp_port>
+			| ::stdexec::then([&]() noexcept
 			{
 				if (!client)
 				{
 					if (auto accepted = listener.accept(wifi_header); accepted.has_value())
+					{
 						client = ::std::move(*accepted);
+						route._tcp.emplace(client);
+					}
 					else if (accepted.error() != EAGAIN && accepted.error() != EWOULDBLOCK)
 						ESP_LOGW(tag, "accept failed: %d", accepted.error());
 				}
-				if (client)
-					return tcp_port{ client };
-				return ::std::nullopt;
 			});
 	};
 
@@ -442,7 +442,7 @@ auto run_imu(
 
 		for (;;)
 		{
-			auto [frame_res, tcp] = co_await ::stdexec::when_all(read_imu(), acquire_tcp());
+			auto frame_res = co_await ::stdexec::when_all(read_imu(), acquire_tcp());
 			if (!frame_res.has_value())
 			{
 				ESP_LOGW(tag, "Read failed: %s; reconnecting", esp_err_to_name(frame_res.error()));
@@ -451,7 +451,7 @@ auto run_imu(
 			}
 
 			auto const err = co_await (
-				route.send(*frame_res, tcp)
+				route.send(*frame_res)
 				| ::stdexec::then([]() noexcept { return 0; })
 				| ::stdexec::upon_error([](auto&& e) noexcept -> int
 				{
@@ -461,7 +461,10 @@ auto run_imu(
 						return EIO;
 				}));
 			if (err != 0)
+			{
+				route._tcp.reset();
 				client.close();
+			}
 
 			vTaskDelay(::std::max<::TickType_t>(1, pdMS_TO_TICKS(1000 / poll_hz)));
 		}

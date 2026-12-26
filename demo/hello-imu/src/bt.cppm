@@ -1,13 +1,18 @@
 module;
 
-#include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cassert>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <span>
+#include <type_traits>
+#include <utility>
+
+#include <stdexec/execution.hpp>
+#include <exec/create.hpp>
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -26,6 +31,52 @@ module;
 extern "C" void ble_store_config_init(void);
 
 export module imu.bt;
+import imu.txrx;
+
+namespace bt::detail
+{
+template <class>
+inline constexpr bool always_false = false;
+
+template <class T>
+constexpr auto to_le(T value) noexcept -> T
+{
+	if constexpr (::std::endian::native != ::std::endian::little)
+		value = ::std::byteswap(value);
+	return value;
+}
+
+template <class Env>
+consteval void check_requirements() noexcept
+{
+	constexpr bool cap_intact = true;
+	constexpr bool cap_ordered = false;
+	constexpr ::std::size_t cap_localized = 1;
+	constexpr bool cap_gapless = false;
+	constexpr bool cap_authentic = true;
+	constexpr bool cap_unique = true;
+
+	constexpr bool req_intact = decltype(::txrx::get_intact(::std::declval<Env const&>()))::value;
+	constexpr bool req_ordered = decltype(::txrx::get_ordered(::std::declval<Env const&>()))::value;
+	constexpr ::std::size_t req_localized = decltype(::txrx::get_localized(::std::declval<Env const&>()))::value;
+	constexpr bool req_gapless = decltype(::txrx::get_gapless(::std::declval<Env const&>()))::value;
+	constexpr bool req_authentic = decltype(::txrx::get_authentic(::std::declval<Env const&>()))::value;
+	constexpr bool req_unique = decltype(::txrx::get_unique(::std::declval<Env const&>()))::value;
+
+	if constexpr (req_intact && !cap_intact)
+		static_assert(always_false<Env>, "txrx requirement not satisfied: intact");
+	if constexpr (req_ordered && !cap_ordered)
+		static_assert(always_false<Env>, "txrx requirement not satisfied: ordered");
+	if constexpr (req_gapless && !cap_gapless)
+		static_assert(always_false<Env>, "txrx requirement not satisfied: gapless");
+	if constexpr (req_authentic && !cap_authentic)
+		static_assert(always_false<Env>, "txrx requirement not satisfied: authentic");
+	if constexpr (req_unique && !cap_unique)
+		static_assert(always_false<Env>, "txrx requirement not satisfied: unique");
+	if constexpr (req_localized != 0 && (cap_localized == 0 || cap_localized > req_localized))
+		static_assert(always_false<Env>, "txrx requirement not satisfied: localized");
+}
+} // namespace bt::detail
 
 export namespace bt
 {
@@ -34,22 +85,64 @@ void add_services(ble_gatt_svc_def const* svcs) noexcept;
 void start(ble_uuid128_t const* adv_service_uuid, ::std::uint16_t const* notify_val_handle) noexcept;
 
 [[nodiscard]] bool subscribed() noexcept;
-[[nodiscard]] ::os_mbuf* allocate_head(::std::uint16_t hint = 0) noexcept;
-[[nodiscard]] ::os_mbuf* allocate_segment(::std::uint16_t size) noexcept;
-[[nodiscard]] void* extend(::os_mbuf* buf, ::std::uint16_t size) noexcept;
-[[nodiscard]] int append(::os_mbuf* buf, ::std::span<::std::byte const> data) noexcept;
-void concat(::os_mbuf* head, ::os_mbuf* tail) noexcept;
-void free(::os_mbuf* buf) noexcept;
 [[nodiscard]] int notify(::os_mbuf* buf) noexcept;
 }
+
+export struct bt_port
+{
+	[[nodiscard]] auto send(::os_mbuf* buf) const noexcept
+	{
+		assert(buf != nullptr);
+		return ::exec::create<::stdexec::set_value_t(), ::stdexec::set_error_t(int)>(
+			[buf](auto& context) noexcept
+			{
+				using env_t = ::stdexec::env_of_t<decltype(context.receiver)>;
+				bt::detail::check_requirements<env_t>();
+
+				if (auto const result = ::bt::notify(buf); result != 0)
+				{
+					::stdexec::set_error(::std::move(context.receiver), result);
+					return;
+				}
+				::stdexec::set_value(::std::move(context.receiver));
+			});
+	}
+};
+
+export struct ordered_bt_port
+{
+	bt_port _port{};
+	::std::uint32_t _index = 0;
+
+	template <class = void>
+	[[nodiscard]] auto send(::os_mbuf* buf) noexcept
+	{
+		assert(buf != nullptr);
+		return ::exec::create<::stdexec::set_value_t(::os_mbuf*), ::stdexec::set_error_t(int)>([this, buf](auto& context) noexcept
+			{
+				++this->_index;
+				auto const index_le = bt::detail::to_le(this->_index);
+				if (::os_mbuf_append(buf, &index_le, sizeof(index_le)) != 0)
+				{
+					::os_mbuf_free_chain(buf);
+					::stdexec::set_error(::std::move(context.receiver), ENOMEM);
+					return;
+				}
+				::stdexec::set_value(::std::move(context.receiver), buf);
+			})
+		| ::stdexec::let_value([this](::os_mbuf* ready) noexcept
+		{
+			return this->_port.send(ready);
+		})
+		| ::stdexec::write_env(::stdexec::prop{ ::txrx::get_ordered, ::std::false_type{} });
+	}
+};
 
 module : private;
 
 namespace
 {
 constexpr auto tag = "bt";
-// Reserve leading space for H4 + HCI ACL + L2CAP + ATT Notify headers.
-constexpr ::std::uint16_t notify_leadingspace = 16;
 
 ble_uuid128_t const* adv_uuid = nullptr;
 ::std::uint16_t const* notify_handle = nullptr;
@@ -235,52 +328,6 @@ bool ::bt::subscribed() noexcept
 {
 	return static_cast<::std::uint16_t>(link_state.load(::std::memory_order_acquire))
 		!= BLE_HS_CONN_HANDLE_NONE;
-}
-
-::os_mbuf* ::bt::allocate_head(::std::uint16_t hint) noexcept
-{
-	auto const requested = static_cast<::std::uint16_t>(
-		::std::min<::std::size_t>(hint + notify_leadingspace, 0xFFFFu));
-	auto* head = os_msys_get_pkthdr(requested, 0);
-	if (head == nullptr)
-		return nullptr;
-	if (OS_MBUF_TRAILINGSPACE(head) < notify_leadingspace)
-	{
-		os_mbuf_free_chain(head);
-		return nullptr;
-	}
-	head->om_data += notify_leadingspace;
-	return head;
-}
-
-::os_mbuf* ::bt::allocate_segment(::std::uint16_t size) noexcept
-{
-	return os_msys_get(size, 0);
-}
-
-void* ::bt::extend(::os_mbuf* buf, ::std::uint16_t size) noexcept
-{
-	assert(buf != nullptr);
-	return os_mbuf_extend(buf, size);
-}
-
-int ::bt::append(::os_mbuf* buf, ::std::span<::std::byte const> data) noexcept
-{
-	assert(buf != nullptr);
-	assert(data.size() <= 0xFFFFu);
-	return os_mbuf_append(buf, data.data(), static_cast<::std::uint16_t>(data.size()));
-}
-
-void ::bt::concat(::os_mbuf* head, ::os_mbuf* tail) noexcept
-{
-	assert(head != nullptr);
-	assert(tail != nullptr);
-	os_mbuf_concat(head, tail);
-}
-
-void ::bt::free(::os_mbuf* buf) noexcept
-{
-	os_mbuf_free_chain(buf);
 }
 
 int ::bt::notify(::os_mbuf* buf) noexcept
