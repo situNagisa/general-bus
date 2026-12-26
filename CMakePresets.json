@@ -78,6 +78,14 @@
       "cacheVariables": {
         "GBUS_DEMO": "hello-asr"
       }
+    },
+    {
+      "name": "hello-imu",
+      "inherits": "esp32s3",
+      "binaryDir": "${sourceDir}/build/hello-imu",
+      "cacheVariables": {
+        "GBUS_DEMO": "hello-imu"
+      }
     }
   ],
   "buildPresets": [
@@ -112,6 +120,10 @@
     {
       "name": "hello-asr",
       "configurePreset": "hello-asr"
+    },
+    {
+      "name": "hello-imu",
+      "configurePreset": "hello-imu"
     }
   ]
 }

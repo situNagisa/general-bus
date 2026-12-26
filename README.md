@@ -31,3 +31,5 @@ python -m esp_idf_monitor -p COM4 hello_esp.elf
 麦克风示例：[hello-inmp441](demo/hello-inmp441/README.md)，I2S 收音、BLE 音频传输和电脑实时波形。
 
 语音识别：[hello-asr](demo/hello-asr/README.md)，Wi-Fi 实时音频传输和电脑本地 Whisper 分段转写。
+
+姿态传感器：[hello-imu](demo/hello-imu/README.md)，JY901B I2C 实时采集、BLE 配网 / Wi-Fi 或 BLE 传输和电脑实时波形可视化。

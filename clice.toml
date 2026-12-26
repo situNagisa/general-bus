@@ -32,6 +32,10 @@ patterns = ["demo/hello-asr/**/*"]
 compile_commands = ["build/hello-asr"]
 
 [[rules]]
+patterns = ["demo/hello-imu/**/*"]
+compile_commands = ["build/hello-imu"]
+
+[[rules]]
 patterns = ["**/*"]
 default_command = "clang++ -std=c++26 -I${workspace}/include"
 
