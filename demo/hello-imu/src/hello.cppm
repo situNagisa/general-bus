@@ -37,7 +37,7 @@ module;
 
 #include <nagisa/concurrency/simple_task.h>
 
-#include <esp/run_loop.h>
+#include <nagisa/concurrency/schedulers/freertos_run_loop.h>
 
 export module hello;
 import imu.bt;
@@ -482,7 +482,7 @@ export void run_hello()
 	::bt::start(&ble_service_uuid, &ble_imu_handle);
 
 	// i2c_master_dev_observer::execute completes from ESP-IDF's I2C ISR (i2c_master.c:848).
-	::gbus::esp::isr_run_loop<0> loop{};
+	::nagisa::concurrency::freertos_isr_run_loop<0> loop{};
 	launch(loop, "imu", 5);
 
 	auto [i2c_bus, i2c_device] = init_i2c();
