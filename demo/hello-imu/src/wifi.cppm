@@ -43,12 +43,12 @@ consteval void check_requirements() noexcept
 	constexpr bool cap_authentic = true;
 	constexpr bool cap_unique = true;
 
-	constexpr bool req_intact = decltype(::txrx::get_intact(::std::declval<Env const&>()))::value;
-	constexpr bool req_ordered = decltype(::txrx::get_ordered(::std::declval<Env const&>()))::value;
-	constexpr ::std::size_t req_localized = decltype(::txrx::get_localized(::std::declval<Env const&>()))::value;
-	constexpr bool req_gapless = decltype(::txrx::get_gapless(::std::declval<Env const&>()))::value;
-	constexpr bool req_authentic = decltype(::txrx::get_authentic(::std::declval<Env const&>()))::value;
-	constexpr bool req_unique = decltype(::txrx::get_unique(::std::declval<Env const&>()))::value;
+	constexpr bool req_intact = decltype(::txrx::require_intact(::std::declval<Env const&>()))::value;
+	constexpr bool req_ordered = decltype(::txrx::require_ordered(::std::declval<Env const&>()))::value;
+	constexpr ::std::size_t req_localized = decltype(::txrx::require_localized(::std::declval<Env const&>()))::value;
+	constexpr bool req_gapless = decltype(::txrx::require_gapless(::std::declval<Env const&>()))::value;
+	constexpr bool req_authentic = decltype(::txrx::require_authentic(::std::declval<Env const&>()))::value;
+	constexpr bool req_unique = decltype(::txrx::require_unique(::std::declval<Env const&>()))::value;
 
 	if constexpr (req_intact && !cap_intact)
 		static_assert(always_false<Env>, "txrx requirement not satisfied: intact");
@@ -222,7 +222,7 @@ export struct ordered_udp_port
 				vecs[1] = { const_cast<::std::byte*>(data.data()), data.size() };
 				return this->_port.send(vecs);
 			})
-			| ::stdexec::write_env(::stdexec::prop{ ::txrx::get_ordered, ::std::false_type{} });
+			| ::stdexec::write_env(::stdexec::prop{ ::txrx::require_ordered, ::std::false_type{} });
 	}
 };
 
