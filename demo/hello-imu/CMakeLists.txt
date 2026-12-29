@@ -11,7 +11,7 @@ add_subdirectory("${PROJECT_SOURCE_DIR}/sdk/esp" "${CMAKE_BINARY_DIR}/sdk_esp")
 set(target hello_imu.elf)
 add_executable(${target} src/main.cpp)
 target_sources(${target} PRIVATE
-    FILE_SET CXX_MODULES FILES src/hello.cppm src/bt.cppm src/i2c.cppm src/jy901b.cppm src/wifi.cppm src/port.cppm src/txrx.cppm
+    FILE_SET CXX_MODULES FILES src/hello.cppm src/bt.cppm src/i2c.cppm src/jy901b.cppm src/tcp.cppm src/udp.cppm src/wifi.cppm src/port.cppm
 )
 target_compile_features(${target} PRIVATE cxx_std_26)
 set_target_properties(${target} PROPERTIES

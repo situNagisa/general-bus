@@ -78,7 +78,7 @@ export struct i2c_master_dev_observer
 	{
 		assert(_dev != nullptr);
 		return ::exec::create<::stdexec::set_value_t(), ::stdexec::set_error_t(esp_err_t)>(
-			[dev = _dev, ops](auto& context) noexcept
+			[dev = _dev, ops](auto& context) noexcept -> void
 			{
 				using context_t = ::std::remove_reference_t<decltype(context)>;
 				::i2c_master_event_callbacks_t cbs{};

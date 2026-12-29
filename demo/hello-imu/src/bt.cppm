@@ -12,7 +12,8 @@ module;
 #include <utility>
 
 #include <stdexec/execution.hpp>
-#include <exec/create.hpp>
+
+#include <esp/txrx.h>
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -31,13 +32,9 @@ module;
 extern "C" void ble_store_config_init(void);
 
 export module imu.bt;
-import imu.txrx;
 
 namespace bt::detail
 {
-template <class>
-inline constexpr bool always_false = false;
-
 template <class T>
 constexpr auto to_le(T value) noexcept -> T
 {
@@ -46,36 +43,122 @@ constexpr auto to_le(T value) noexcept -> T
 	return value;
 }
 
-template <class Env>
-consteval void check_requirements() noexcept
+template <class Rcvr>
+struct ref_rcvr
 {
-	constexpr bool cap_intact = true;
-	constexpr bool cap_ordered = false;
-	constexpr ::std::size_t cap_localized = 1;
-	constexpr bool cap_gapless = false;
-	constexpr bool cap_authentic = true;
-	constexpr bool cap_unique = true;
+	using receiver_concept = ::stdexec::receiver_t;
 
-	constexpr bool req_intact = decltype(::txrx::require_intact(::std::declval<Env const&>()))::value;
-	constexpr bool req_ordered = decltype(::txrx::require_ordered(::std::declval<Env const&>()))::value;
-	constexpr ::std::size_t req_localized = decltype(::txrx::require_localized(::std::declval<Env const&>()))::value;
-	constexpr bool req_gapless = decltype(::txrx::require_gapless(::std::declval<Env const&>()))::value;
-	constexpr bool req_authentic = decltype(::txrx::require_authentic(::std::declval<Env const&>()))::value;
-	constexpr bool req_unique = decltype(::txrx::require_unique(::std::declval<Env const&>()))::value;
+	Rcvr* _rcvr;
 
-	if constexpr (req_intact && !cap_intact)
-		static_assert(always_false<Env>, "txrx requirement not satisfied: intact");
-	if constexpr (req_ordered && !cap_ordered)
-		static_assert(always_false<Env>, "txrx requirement not satisfied: ordered");
-	if constexpr (req_gapless && !cap_gapless)
-		static_assert(always_false<Env>, "txrx requirement not satisfied: gapless");
-	if constexpr (req_authentic && !cap_authentic)
-		static_assert(always_false<Env>, "txrx requirement not satisfied: authentic");
-	if constexpr (req_unique && !cap_unique)
-		static_assert(always_false<Env>, "txrx requirement not satisfied: unique");
-	if constexpr (req_localized != 0 && (cap_localized == 0 || cap_localized > req_localized))
-		static_assert(always_false<Env>, "txrx requirement not satisfied: localized");
-}
+	template <class... Args>
+	void set_value(Args&&... args) && noexcept
+	{
+		::stdexec::set_value(::std::move(*_rcvr), ::std::forward<Args>(args)...);
+	}
+
+	template <class Err>
+	void set_error(Err&& err) && noexcept
+	{
+		::stdexec::set_error(::std::move(*_rcvr), ::std::forward<Err>(err));
+	}
+
+	void set_stopped() && noexcept
+	{
+		::stdexec::set_stopped(::std::move(*_rcvr));
+	}
+
+	[[nodiscard]] constexpr auto get_env() const noexcept -> decltype(::stdexec::get_env(*_rcvr))
+	{
+		return ::stdexec::get_env(*_rcvr);
+	}
+};
+
+template <class InnerSndr>
+struct append_seq_sender
+{
+	using sender_concept = ::stdexec::sender_t;
+
+	InnerSndr _inner;
+	::std::uint32_t* _index;
+	::os_mbuf* _buf;
+
+	[[nodiscard]] constexpr auto get_env() const noexcept -> decltype(::stdexec::get_env(_inner))
+	{
+		return ::stdexec::get_env(_inner);
+	}
+
+	template <class Self, class... Env>
+	static consteval auto get_completion_signatures()
+	{
+		return ::stdexec::get_completion_signatures<::std::remove_cvref_t<InnerSndr>, Env...>();
+	}
+
+	template <class Rcvr>
+	struct op_state
+	{
+		using operation_state_concept = ::stdexec::operation_state_t;
+		using inner_op_t = ::stdexec::connect_result_t<InnerSndr, ref_rcvr<Rcvr>>;
+
+		::std::uint32_t* _index;
+		::os_mbuf* _buf;
+		Rcvr _rcvr;
+		inner_op_t _inner_op;
+
+		constexpr op_state(InnerSndr&& inner, ::std::uint32_t* index, ::os_mbuf* buf, Rcvr&& rcvr) noexcept
+			: _index{ index }
+			, _buf{ buf }
+			, _rcvr{ ::std::move(rcvr) }
+			, _inner_op{ ::stdexec::connect(::std::move(inner), ref_rcvr<Rcvr>{ &_rcvr }) }
+		{}
+
+		op_state(op_state const&) = delete;
+		op_state& operator=(op_state const&) = delete;
+		op_state(op_state&&) = delete;
+		op_state& operator=(op_state&&) = delete;
+
+		void start() & noexcept
+		{
+			++(*_index);
+			auto const index_le = to_le(*_index);
+			if (::os_mbuf_append(_buf, &index_le, sizeof(index_le)) != 0)
+			{
+				::os_mbuf_free_chain(_buf);
+				::stdexec::set_error(::std::move(_rcvr), ENOMEM);
+				return;
+			}
+			::stdexec::start(_inner_op);
+		}
+	};
+
+	template <class Self, ::stdexec::receiver Rcvr>
+	[[nodiscard]] constexpr auto connect(this Self&& self, Rcvr&& rcvr) noexcept
+		-> op_state<::std::remove_cvref_t<Rcvr>>
+	{
+		return op_state<::std::remove_cvref_t<Rcvr>>{
+			InnerSndr(::std::forward_like<Self>(self._inner)),
+			self._index,
+			self._buf,
+			::std::forward<Rcvr>(rcvr)
+		};
+	}
+};
+
+struct append_seq_fn
+{
+	::std::uint32_t* _index;
+	::os_mbuf* _buf;
+
+	template <class InnerSndr>
+	[[nodiscard]] constexpr auto operator()(InnerSndr&& inner) const noexcept
+		-> append_seq_sender<::std::remove_cvref_t<InnerSndr>>
+	{
+		return append_seq_sender<::std::remove_cvref_t<InnerSndr>>{
+			::std::forward<InnerSndr>(inner),
+			_index,
+			_buf
+		};
+	}
+};
 } // namespace bt::detail
 
 export namespace bt
@@ -90,22 +173,64 @@ void start(ble_uuid128_t const* adv_service_uuid, ::std::uint16_t const* notify_
 
 export struct bt_port
 {
-	[[nodiscard]] auto send(::os_mbuf* buf) const noexcept
-	{
-		assert(buf != nullptr);
-		return ::exec::create<::stdexec::set_value_t(), ::stdexec::set_error_t(int)>(
-			[buf](auto& context) noexcept
-			{
-				using env_t = ::stdexec::env_of_t<decltype(context.receiver)>;
-				bt::detail::check_requirements<env_t>();
+	static constexpr auto attrs = ::stdexec::env{
+		::stdexec::prop{ ::gbus::esp::txrx::get_intact, ::std::true_type{} },
+		::stdexec::prop{ ::gbus::esp::txrx::get_ordered, ::std::false_type{} },
+		::stdexec::prop{ ::gbus::esp::txrx::get_localized, ::std::integral_constant<::std::size_t, 1>{} },
+		::stdexec::prop{ ::gbus::esp::txrx::get_gapless, ::std::false_type{} },
+		::stdexec::prop{ ::gbus::esp::txrx::get_authentic, ::std::true_type{} },
+		::stdexec::prop{ ::gbus::esp::txrx::get_unique, ::std::true_type{} },
+	};
 
-				if (auto const result = ::bt::notify(buf); result != 0)
+	using attrs_t = ::std::remove_cvref_t<decltype(attrs)>;
+
+	struct send_sender
+	{
+		using sender_concept = ::stdexec::sender_t;
+		using completion_signatures = ::stdexec::completion_signatures<
+			::stdexec::set_value_t(),
+			::stdexec::set_error_t(int)>;
+
+		::os_mbuf* _buf;
+
+		[[nodiscard]] constexpr auto get_env() const noexcept -> attrs_t
+		{
+			return attrs;
+		}
+
+		template <::stdexec::receiver Rcvr>
+		struct op_state
+		{
+			using operation_state_concept = ::stdexec::operation_state_t;
+
+			::os_mbuf* _buf;
+			Rcvr _rcvr;
+
+			void start() & noexcept
+			{
+				if (auto const result = ::bt::notify(_buf); result != 0)
 				{
-					::stdexec::set_error(::std::move(context.receiver), result);
+					::stdexec::set_error(::std::move(_rcvr), result);
 					return;
 				}
-				::stdexec::set_value(::std::move(context.receiver));
-			});
+				::stdexec::set_value(::std::move(_rcvr));
+			}
+		};
+
+		template <::stdexec::receiver Rcvr>
+		[[nodiscard]] constexpr auto connect(Rcvr rcvr) const noexcept
+			-> op_state<::std::remove_cvref_t<Rcvr>>
+		{
+			using env_t = ::stdexec::env_of_t<Rcvr const&>;
+			::gbus::esp::txrx::check_requirements<attrs_t, env_t>();
+			return op_state<::std::remove_cvref_t<Rcvr>>{ _buf, ::std::move(rcvr) };
+		}
+	};
+
+	[[nodiscard]] constexpr auto send(::os_mbuf* buf) const noexcept -> send_sender
+	{
+		assert(buf != nullptr);
+		return send_sender{ buf };
 	}
 };
 
@@ -118,23 +243,12 @@ export struct ordered_bt_port
 	[[nodiscard]] auto send(::os_mbuf* buf) noexcept
 	{
 		assert(buf != nullptr);
-		return ::exec::create<::stdexec::set_value_t(::os_mbuf*), ::stdexec::set_error_t(int)>([this, buf](auto& context) noexcept
-			{
-				++this->_index;
-				auto const index_le = bt::detail::to_le(this->_index);
-				if (::os_mbuf_append(buf, &index_le, sizeof(index_le)) != 0)
-				{
-					::os_mbuf_free_chain(buf);
-					::stdexec::set_error(::std::move(context.receiver), ENOMEM);
-					return;
-				}
-				::stdexec::set_value(::std::move(context.receiver), buf);
-			})
-		| ::stdexec::let_value([this](::os_mbuf* ready) noexcept
-		{
-			return this->_port.send(ready);
-		})
-		| ::stdexec::write_env(::stdexec::prop{ ::txrx::require_ordered, ::std::false_type{} });
+		return _port.send(buf)
+			| ::gbus::esp::txrx::lazy_provide(
+				::gbus::esp::txrx::get_ordered,
+				::std::true_type{},
+				::stdexec::prop{ ::gbus::esp::txrx::require_intact, ::std::true_type{} },
+				bt::detail::append_seq_fn{ &_index, buf });
 	}
 };
 
